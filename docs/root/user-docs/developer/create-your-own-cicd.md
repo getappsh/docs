@@ -49,7 +49,12 @@ It never has more than your current roles — if you lose a role, the token lose
 
 1. In the Dashboard, open **Settings** (sidebar, under **Account**) and scroll to **API tokens**.
 2. Click **Generate token**.
+
+   ![Account settings — API tokens card, with the Generate token button, Tokens and Activity views, and the Show revoked option](/img/manual/api-tokens/api-tokens-card.png)
+
 3. Fill in the form:
+
+   ![Generate token form — Description, Expires in (30, 90, 180, 365 days or Custom) and Permissions (All my roles or Only selected roles)](/img/manual/api-tokens/generate-token.png)
 
    | Field | Required | What to enter |
    |---|---|---|

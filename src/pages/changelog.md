@@ -8,6 +8,23 @@ Release notes for GetApp Server, Agent, and Agent UI.
 
 ---
 
+## v1.6.5
+
+### Delivery
+- Ability to deliver releases from an end device to the CDN
+
+### Maps
+- Map type support
+
+---
+
+## v1.6.4
+
+### Upload
+- Fix hash and Cosign
+
+---
+
 ## v1.6.3
 
 ### Agent 
