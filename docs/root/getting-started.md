@@ -36,7 +36,7 @@ coming later).
 
 ### 2. Install — Agent
 
-<InstallCommand envKey="INSTALL_CMD_RPM_AGENT" language="bash">{`sudo env GETAPP_BASE_URL=https://api-getapp-dev.apps.getapp.sh \\
+<InstallCommand envKey="INSTALL_CMD_RPM_AGENT" language="bash">{`sudo env GETAPP_BASE_URL={SERVER_API_URL} \\
     GETAPP_GATEWAY_PORT=2220 \\
     dnf install -y ./GetAppAgent-Services-x.y.z.rpm`}</InstallCommand>
 
@@ -85,7 +85,7 @@ install:
 | `SECURE_TLS=false` | Disables TLS verification — for self-signed certs or a local test server only |
 
 <InstallCommand envKey="INSTALL_CMD_MSI_AGENT" language="powershell">{`msiexec /i GetAppAgent-Services-x.y.z-x86_64.msi /qn \`
-    GETAPP_BASE_URL=https://api-getapp-dev.apps.getapp.sh \`
+    GETAPP_BASE_URL={SERVER_API_URL} \`
     GETAPP_EXTRA_VARS="DEVICE_ID=field-tablet-07;DEVICE_TYPE_TOKEN=field-tablet;SECURE_TLS=false"`}</InstallCommand>
 
 Full property and env-var reference: [Package Bundles](./technician/agent/deployment/package-bundles),
