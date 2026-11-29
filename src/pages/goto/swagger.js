@@ -1,17 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import Layout from '@theme/Layout';
+import { useRuntimeConfig } from '@site/src/utils/runtimeConfig';
 
 export default function GotoSwagger() {
-  const [missing, setMissing] = useState(false);
+  const { status, config } = useRuntimeConfig();
+  const value = typeof config.SERVER_API_URL === 'string' ? config.SERVER_API_URL.trim() : '';
+  const missing = (status === 'ready' && !value) || status === 'error';
 
   useEffect(() => {
-    const base = window.__RUNTIME_CONFIG__ && window.__RUNTIME_CONFIG__.SERVER_API_URL;
-    if (base) {
-      window.location.replace(base.replace(/\/$/, '') + '/docs');
-    } else {
-      setMissing(true);
+    if (value) {
+      window.location.replace(value.replace(/\/$/, '') + '/docs');
     }
-  }, []);
+  }, [value]);
 
   return (
     <Layout title="Swagger">
