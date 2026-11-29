@@ -1,28 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
+import { useRuntimeConfigValue } from '@site/src/utils/runtimeConfig';
 
 /**
  * "Open in Swagger" button. Reads the base URL from window.__RUNTIME_CONFIG__.SERVER_API_URL
  * (see docker/entrypoint.sh) rather than a build-time value, so the same built image can point
- * at a different server per deployment. Renders nothing until that's available client-side, to
- * avoid a server/client render mismatch.
+ * at a different server per deployment. Renders nothing until the runtime config is available
+ * client-side (it is never there during SSR), then appears without a reload.
  */
 export default function SwaggerLink({ path, label = 'Open in Swagger ↗' }) {
-  const [href, setHref] = useState(null);
+  const base = useRuntimeConfigValue('SERVER_API_URL');
 
-  useEffect(() => {
-    const base = window.__RUNTIME_CONFIG__ && window.__RUNTIME_CONFIG__.SERVER_API_URL;
-    if (base) {
-      setHref(base.replace(/\/$/, '') + path);
-    }
-  }, [path]);
-
-  if (!href) {
+  if (!base) {
     return null;
   }
 
   return (
     <a
-      href={href}
+      href={base.replace(/\/$/, '') + path}
       target="_blank"
       rel="noopener noreferrer"
       className="button button--outline button--primary"

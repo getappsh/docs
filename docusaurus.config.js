@@ -163,7 +163,9 @@ const config = {
   },
   headTags: [
     // Runtime config (Dashboard URL, etc). In Docker this file is regenerated
-    // from container env vars at startup; see docker/entrypoint.sh.
+    // from container env vars at startup; see docker/entrypoint.sh. Blocking on
+    // purpose so it normally runs before the app; components still read it through
+    // src/utils/runtimeConfig.js, which re-renders them if it arrives later.
     {
       tagName: 'script',
       attributes: { src: '/config.js' },

@@ -1,17 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import Layout from '@theme/Layout';
+import { useRuntimeConfig } from '@site/src/utils/runtimeConfig';
 
 export default function GotoDashboard() {
-  const [missing, setMissing] = useState(false);
+  const { status, config } = useRuntimeConfig();
+  const value = typeof config.DASHBOARD_URL === 'string' ? config.DASHBOARD_URL.trim() : '';
+  const missing = (status === 'ready' && !value) || status === 'error';
 
   useEffect(() => {
-    const url = window.__RUNTIME_CONFIG__ && window.__RUNTIME_CONFIG__.DASHBOARD_URL;
-    if (url) {
-      window.location.replace(url);
-    } else {
-      setMissing(true);
+    if (value) {
+      window.location.replace(value);
     }
-  }, []);
+  }, [value]);
 
   return (
     <Layout title="Dashboard">

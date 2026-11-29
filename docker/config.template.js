@@ -6,3 +6,5 @@ window.__RUNTIME_CONFIG__ = {
   INSTALL_CMD_RPM_UI: "${INSTALL_CMD_RPM_UI}",
   INSTALL_CMD_MSI_AGENT: "${INSTALL_CMD_MSI_AGENT}"
 };
+// Tell already-mounted components (src/utils/runtimeConfig.js) the config is here.
+window.dispatchEvent(new Event('runtime-config-loaded'));
