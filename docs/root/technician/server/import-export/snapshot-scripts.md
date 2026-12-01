@@ -134,7 +134,7 @@ insecure: false                               # true: skip TLS certificate verif
 |---|---|---|
 | `targetUrl` | Yes | Base URL of the target GetApp server |
 | `targetToken` | Yes, unless `tokenUrl` is set | Bearer token of a user or service account allowed to import every kind in the snapshot. A user's token expires within minutes: prefer client credentials |
-| `tokenUrl`, `clientId`, `clientSecret` | Instead of `targetToken` | A Keycloak client with a service account and the import roles; get-in gets a fresh token on each run |
+| `tokenUrl`, `clientId`, `clientSecret` | Instead of `targetToken` | A client of the identity provider with a service account and the import roles; get-in gets a fresh token on each run |
 | `minioUrl`, `minioAccessKey`, `minioSecretKey`, `minioBucket` | When the snapshot has files | The target's MinIO and the bucket its server uses |
 | `minioRegion` | No | S3 signature region (default `us-east-1`) |
 | `dockerRegistry` | No | Registry and path prefix the images are pushed to |

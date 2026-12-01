@@ -80,9 +80,9 @@ Config projects (device config projects and config maps) export their **active**
 YAML and references to the revision's files. Older revisions (`ConfigRevision/<project>@<semVer>`) and the
 draft (`ConfigRevision/<project>@draft`) are exported only when asked for by key.
 
-### Keycloak roles, user groups and users
+### Roles, user groups and users
 
-Keycloak data is exported as three kinds, one document per role, group and user, like every other
+Roles, user groups and users are exported as three kinds, one document per role, group and user, like every other
 resource:
 
 | Key | `data` | `dependsOn` |
@@ -93,7 +93,7 @@ resource:
 
 So exporting `User/dana` also exports her groups, their parent groups and the roles mapped to them. Service
 accounts are not exported. A user's `timestamp` is when the user was created; a role's or group's is the
-export time (Keycloak keeps no change time for them). Credentials never leave the server: imported users
+export time (no change time is kept for them). Credentials never leave the server: imported users
 must set a new password.
 
 ```yaml

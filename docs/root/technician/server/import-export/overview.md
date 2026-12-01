@@ -34,9 +34,9 @@ flowchart LR
 
 | Kind | Id (key = `<kind>/<id>`) | Owned by | Depends on |
 |---|---|---|---|
-| `Role` | role name | api gateway (Keycloak) | its child roles (composite roles) |
-| `UserGroup` | group path without the leading `/` (`lab/night-shift`) | api gateway (Keycloak) | its parent group, the roles mapped to it |
-| `User` | username | api gateway (Keycloak) | its groups |
+| `Role` | role name | api gateway (identity provider) | its child roles (composite roles) |
+| `UserGroup` | group path without the leading `/` (`lab/night-shift`) | api gateway (identity provider) | its parent group, the roles mapped to it |
+| `User` | username | api gateway (identity provider) | its groups |
 | `ProjectType` | name | project-management | — |
 | `DeviceType` | name | discovery | — |
 | `Platform` | name | discovery | its device types |

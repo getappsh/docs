@@ -32,7 +32,7 @@ curl -X POST "$GETAPP/api/v2/server-snapshot" \
 |---|---|---|
 | `keys` | — | Partial snapshot: only these resources (`<kind>/<id>`, e.g. `User/dana`, `UserGroup/lab`, `Release/46.dockers@1.0.0`) **and everything they depend on**. Keys that do not exist go to `skipped`. When set, `kinds` and `includeUsers` are ignored. |
 | `kinds` | all | Only these kinds, and what they depend on. |
-| `includeUsers` | `true` | Include the Keycloak roles, user groups and users, as `Role`, `UserGroup` and `User` documents (needs `view-user`). |
+| `includeUsers` | `true` | Include the roles, user groups and users, as `Role`, `UserGroup` and `User` documents (needs `view-user`). |
 | `includeConfigProjects` | `true` | Include config projects (device config projects, config maps) with their active revision. |
 | `includeAllConfigRevisions` | `false` | Every revision of each config project (archived and draft too). |
 | `targetOs` | `windows` | OS of the agent that downloads the snapshot: its `install` runs `GetOut-<targetOs>`. |
@@ -75,7 +75,7 @@ Every artifact is an **installation file** (the agent downloads only those):
 | Artifact | Content |
 |---|---|
 | `install.yaml` | The Deploy/V2 manifest: the actions below. |
-| `resources.yaml` | Every resource of the snapshot, in the [export format](./export#the-file), in dependency order (Keycloak roles, user groups and users first). |
+| `resources.yaml` | Every resource of the snapshot, in the [export format](./export#the-file), in dependency order (roles, user groups and users first). |
 | `get-out.sh` / `get-out.ps1` | Run by `install`: fetches config files through the agent and saves the docker images into `docker-images.tar`. |
 | `get-in.sh` / `get-in.ps1` | Run by `GetIn-<os>`: uploads files and images to the target and imports `resources.yaml`. |
 
@@ -107,7 +107,7 @@ Deploy/V2 release (it has its own `install.yaml`), or its GetIn task fails.
 ## install.yaml
 
 ```yaml
-# install.yaml — getapp-server-snapshots-2026.11.29-t095822 · 166 resources + 23 Keycloak roles / user groups / users · source http://localhost:3000
+# install.yaml — getapp-server-snapshots-2026.11.29-t095822 · 166 resources + 23 roles / user groups / users · source http://localhost:3000
 # generated 2026-11-29T09:58:22.000Z by Create server snapshot · Role 12 · UserGroup 4 · User 7 · ProjectType 4 · Project 30 · Release 120 · Rule 12
 # get-in settings: GetConfig group 'transfer' on the agent (target URL and token, MinIO, docker registry)
 # dependencies: 2 release(s) downloaded with this one, not installed by install (get-in reads their files and images from resources.yaml)
@@ -134,7 +134,7 @@ Actions:
         ExeFile: get-out.sh
         ExecutionTimeoutMin: 360
   GetIn-linux:
-    Description: "linux: install the 1 server component(s), then upload the release and config files to the target MinIO, push the docker images to the target registry, then import resources.yaml (166 resources + 23 Keycloak roles / user groups / users)"
+    Description: "linux: install the 1 server component(s), then upload the release and config files to the target MinIO, push the docker images to the target registry, then import resources.yaml (166 resources + 23 roles / user groups / users)"
     Repeatable: true
     Tasks:
       - Name: "install 1.test@5.0.0"

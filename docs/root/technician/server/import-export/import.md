@@ -52,14 +52,14 @@ Query parameters win over the body; a document's own options win over the file's
 sequenceDiagram
   participant C as Caller
   participant GW as api gateway
-  participant KC as Keycloak
+  participant IdP as Identity provider
   participant O as owner microservice
   C->>GW: POST /api/v2/import (file)
   Note over GW: parse · remove duplicates · order by dependsOn<br/>check kinds, semVers and every role
   loop every document, in order
     alt Role / UserGroup / User
-      GW->>KC: create if missing
-      KC-->>GW: result
+      GW->>IdP: create if missing
+      IdP-->>GW: result
     else every other kind
       GW->>O: import one (Kafka)
       Note over O: lock · newest wins · missing refs → pending<br/>apply · record · re-apply what waited
@@ -153,12 +153,12 @@ Several answer with a summary:
 
 `"result": "failed"` in the summary means at least one document failed; the others were still imported.
 
-## Keycloak roles, user groups and users
+## Roles, user groups and users
 
-`Role`, `UserGroup` and `User` documents are imported by the gateway into Keycloak. Their `dependsOn` puts
+`Role`, `UserGroup` and `User` documents are imported by the gateway into the identity provider. Their `dependsOn` puts
 roles before the groups that map them, parent groups before their subgroups, and groups before their users.
 Something that already exists on this server is `skipped` and is **not** updated (newest-wins does not apply
-to Keycloak data):
+to roles, user groups and users):
 
 - **Role.** A custom composite role is created with its child roles. A non-composite role this server does
   not know `failed` (the app's own roles come with the server version).
