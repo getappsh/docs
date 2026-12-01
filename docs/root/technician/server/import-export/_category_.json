@@ -1,0 +1,8 @@
+{
+  "label": "Import & Export",
+  "position": 5,
+  "link": {
+    "type": "generated-index",
+    "description": "Moving GetApp resources between servers: export files, imports, server snapshots and the get-out / get-in scripts."
+  }
+}
