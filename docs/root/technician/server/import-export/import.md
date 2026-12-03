@@ -40,7 +40,7 @@ contradicts the key is a `400`.
 | `failOnError` | Answer `422` (with the results) when a document failed, so a script or an install task fails too. |
 | `onConflict` | `newest-wins`, the only policy (the default). |
 | `artifactBase` | Releases and config revisions whose files were copied to this server's storage: where, as `<artifactBase>/<project>/<version>/<name>` (config files: `<artifactBase>/<project>/<semVer>/[<group>/]<name>`). For example `s3://getapp-artifacts/releases`. |
-| `filesListed` | With `artifactBase`: the `files.txt` lines of the files placed there (`<project> <version> <name> <sha256>`). |
+| `filesListed` | Used with `artifactBase`: which files you copied yourself into the `artifactBase` location (e.g. `s3://getapp-artifacts/releases`), one per line, as in a snapshot's `files.txt` (`<project> <version> <name> [<sha256>]`, e.g. `getapp-agent 1.5.0 getapp-agent-1.5.0.rpm`). The import looks for a listed file at `<artifactBase>/<project>/<version>/<name>` and checks its size and sha256 against the document (the sha256 on the line is ignored). A listed file that is missing or different makes the release `pending`; a file that is not listed and not found otherwise makes it `files-not-here`. |
 
 Options are query parameters (`?dryRun=true`). They may also be written in the body: a document with only
 `options:` sets them for the whole file, and a document may carry its own as top-level fields.
