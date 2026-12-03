@@ -160,8 +160,14 @@ roles before the groups that map them, parent groups before their subgroups, and
 Something that already exists on this server is `skipped` and is **not** updated (newest-wins does not apply
 to roles, user groups and users):
 
-- **Role.** A custom composite role is created with its child roles. A non-composite role this server does
-  not know `failed` (the app's own roles come with the server version).
+- **Role.** There are two kinds of roles:
+  - *Basic roles* are single permissions (for example `create-project`). They are part of GetApp: each
+    server version comes with its own set, and an import cannot add one. A basic role this server does not
+    have (for example, one added in a newer GetApp version) is `failed`.
+  - *Composite roles* group basic roles into one role that can be given to a group (for example
+    `contributor` holds `create-project`, `create-release`, ...). GetApp comes with some; others are
+    created by an administrator. A composite role this server does not have is created here with the same
+    child roles.
 - **UserGroup.** Created under its parent group, with its attributes and role mappings. If the parent group
   does not exist here, the result is `failed`.
 - **User.** Existing users (same username) are skipped. A new user is created in the groups that exist here
@@ -169,9 +175,6 @@ to roles, user groups and users):
   result's `reason`.
 
 With `dryRun=true`, a group the same request would create counts as existing for its subgroups and users.
-
-A file from before this format, with one `Users/users` document holding every role, group and user, is still
-accepted: the import splits it into `Role`, `UserGroup` and `User` documents and imports those.
 
 ## Examples
 
