@@ -168,9 +168,10 @@ An overridden property is logged at `info`, and the run keeps its params (and `n
 [run state](./deploy-v2-how-it-works#run-state), so it is visible why the run behaved differently.
 
 A start that **resumes** an earlier run (a once action continuing from its last incomplete task, or a run
-continuing after a reboot) keeps the params that run was started with, so every task sees the same values.
-New params on a resume are ignored with a warning in the deploy log — only `forceResume` applies. To run
-with new params, start a fresh run (e.g. pass `repeatable: "true"`).
+continuing after a reboot) defaults to the params that run was started with, so an automatic resume (e.g.
+after an agent restart) needs none. Any param passed with the resuming start **overrides** the stored value
+of the same key (or adds a new one), so a mistaken value can be corrected; the overridden keys are logged
+at `info` and the run stores the merged params.
 
 :::caution `force_resume` is deprecated
 The `force_resume` query flag (on this endpoint and on `POST /api/v2/deploy/start/{catalog_id}`)
