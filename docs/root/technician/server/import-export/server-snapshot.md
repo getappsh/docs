@@ -169,7 +169,7 @@ task in `GetIn-<os>`; their dependency line reads `not installed (get-in reads .
 | Action | Runs | Where |
 |---|---|---|
 | `install` | `GetOut-<targetOs>` | On the agent that downloads the snapshot (runs once, on install) |
-| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the images again (repeatable) |
+| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the docker images images  (repeatable) |
 | `GetIn-linux` / `GetIn-windows` | `install` of each server component, then `get-in` | On the agent that can reach the target server (repeatable) |
 | `GetIn-dry-run-linux` / `GetIn-dry-run-windows` | `get-in` with `--dry-run` / `-DryRun`; no server component installed | Reports what the import would do, writing nothing |
 
