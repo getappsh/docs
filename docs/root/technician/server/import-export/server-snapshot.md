@@ -92,8 +92,10 @@ Config projects cannot be release dependencies; `get-out` fetches their files th
 
 ### Server components
 
-The target server's own components travel with the snapshot and are installed before the import. For the
-platform `serverPlatform` (default `TRANSFER_SERVER_PLATFORM` on the upload service), the snapshot takes the
+The target server's own components travel with the snapshot and are installed before the import. They are
+taken from the platform named in the request's `serverPlatform`. When the request has no `serverPlatform`,
+the platform comes from the `TRANSFER_SERVER_PLATFORM` environment variable of the upload service (see
+[Settings](#settings-upload-service)). For that platform, the snapshot takes the
 **latest released release of every project offered to the platform's device types** (config projects
 excepted; latest = highest semver, else the most recently released). Those releases:
 
@@ -203,9 +205,11 @@ scripts it used in `customScripts`.
 
 ## Settings (upload service)
 
+Environment variables of the upload service.
+
 | Variable | Default | Meaning |
 |---|---|---|
-| `TRANSFER_SERVER_PLATFORM` | — | Default `serverPlatform` |
+| `TRANSFER_SERVER_PLATFORM` | — | Name of the platform of the GetApp server, used when a snapshot request has no `serverPlatform`. Set it to the platform your server components are offered to (e.g. `server_platform`). |
 | `TRANSFER_SNAPSHOT_PROJECT` | `getapp-server-snapshots` | Default project of the snapshot releases |
 | `TRANSFER_SOURCE_NAME` | `BASE_PATH` | Server name written into the documents |
 | `TRANSFER_SCRIPTS_DIR` | `scripts/snapshot` | Where the default scripts are read from (a missing script fails the snapshot) |
