@@ -66,6 +66,36 @@ not a bare error string). Consumers parse it rather than reading raw text:
 | `current` | The running task as a `task [<path>] (<label>)` reference, with its max time when known. The label is the task's `Name` when set. |
 | `messages` | One chain-pathed status line per reached task, in order. A verify/revert line names the step it acts on; a failed task's reason is on its own line. A task skipped by its rule (`OnRuleUnmet: Skip`) has one line with the reason — `… — skipped — rule not met (OnRuleUnmet: Skip): <details>` — and its children add no lines. |
 | `advisories` | Machine-actionable hints (see below). |
+| `state` | The action's [run state](./deploy-v2-how-it-works#run-state) — `current` / `previous` runs (params, caller, named task results), `pending`, and `const` — once the run has started. |
+
+### The `state` field
+
+`state` is how the parent agent and the server see each action's latest run-time values: a child's
+status report carries it, and the parent stores it in its `deploy_status.message_log` unchanged.
+It is a **reported copy**, separate from the stored run state, and the `messages` trail is rebuilt
+every sync while the run state is not:
+
+- **Masked** — every JSON key in a task `output` matching `password`, `secret`, `token`, `apikey`,
+  `api_key`, and every path the task lists in `Mask`, reads `***`. Storage is never masked.
+- **Capped** — each task `output` over 4 KiB is cut to 4 KiB and marked `"truncated": true` (a task
+  whose output was already cut at capture, over 64 KiB, carries `"truncated": true` too).
+- A task with `KeepOutput: false` is never in it.
+
+```json
+"state": {
+  "current": {
+    "startedAt": "2026-11-29T10:00:00Z", "finishedAt": "2026-11-29T10:01:12Z",
+    "param": { "mode": "fast" }, "caller": null, "recorded": {},
+    "task": { "probe": { "status": "Done", "code": 0, "output": { "ready": true, "token": "***" } } }
+  }
+}
+```
+
+:::note Status after an agent restart
+Upstream status messages are queued in memory, so a report not yet sent when the agent stops is
+lost. Each report carries the full latest state, so the next report of that action heals it — but a
+run that finished just before a restart sends no further report until that action runs again.
+:::
 
 ## Advisories
 

@@ -119,11 +119,11 @@ future way to source a component beyond uploading a file — see
 | Field | Applies to | Description |
 |---|---|---|
 | `Type` | all | The task kind — see [Action](./deploy-v2-action). |
-| `Name` | all | An optional label for the task, shown in the deploy log and status lines instead of its file/target. |
+| `Name` | all | An optional label for the task, shown in the deploy log and status lines instead of its file/target. A named task's result is stored in the action's [run state](./deploy-v2-how-it-works#run-state) and readable as `{Task.<name>…}`. Unique within an action (case-insensitive). |
 | `DeployType` | Execute, Verification, Revert | The method that runs the task (table above). Must be compatible with `Type`. |
 | `ExeFile` | Execute, Revert (file/uninstall methods) | The delivered artifact to run — an installer, a script, or an uninstaller/package. |
 | `Target` | Execute/Verification/Revert (API/SSE/uninstall) | A non-file handle: an endpoint URL (API/SSE) or a removal handle — product code / package name (uninstall). May contain `{placeholders}`. |
-| `ReleaseId` | Deploy, FleetDeploy | The release whose action a `Deploy/v2` runs on this device or a `FleetDeploy/v2` runs across the fleet. Optional — omitted (or equal to the manifest's own) means **this release**. The all-caps `ReleaseID` spelling is also accepted. |
+| `ReleaseId` | Deploy, FleetDeploy | The release whose action a `Deploy/v2` runs on this device or a `FleetDeploy/v2` runs across the fleet. Optional — omitted (or equal to the manifest's own) means **this release**. The all-caps `ReleaseID` spelling is also accepted. May be a `{placeholder}` reading only values fixed at start — `{Param…}` / `{Const…}` on `Deploy/v2`, `{Param…}` on `FleetDeploy/v2` (e.g. `{Param.preRelease|Const.preRelease}`, or one part of a literal id such as `7.App@{Param.version|1.0.0}`). It resolves **before the action's first task**, so the target is validated like a literal one, and must name a registered dependency or a release of the same project. An empty result fails the action unless the task has a `Rule`, which then decides at run time. |
 | `Action` | Deploy, FleetDeploy | The [lifecycle action](./deploy-v2-lifecycle-actions) of the target release to run (e.g. `install`, `restart`, `uninstall`). Omitted means `install` — deprecated, always set it. |
 | `Tasks` | all | A nested list of child tasks this task binds and awaits (see [Orchestrator](./deploy-v2-orchestrator)). |
 | `Rule` | all | A rule-engine condition evaluated on the device right before the task runs. YAML object or inline JSON string. When it is not met, `OnRuleUnmet` decides what happens. |
@@ -144,6 +144,8 @@ future way to source a component beyond uploading a file — see
 | `ExecutionTimeoutMin` | Execute, Verification, Revert, Deploy; FleetDeploy (local target) | Completion timeout for the handler or the entire delegated local action. Literal or `{placeholder}`. Default `15`; falls back to `Release.metadata.timeoutInstallation`. A handler timeout prevents its children from starting; a delegated-action timeout signals cancellation to its task tree. Ignored on `Group/v2`. See [Orchestrator](./deploy-v2-orchestrator#dependencies-on-other-releases). |
 | `Scope` | FleetDeploy | Which slice of the managed fleet to target — `Platform` (default), `Reactive`, or `All`. |
 | `CompletionPolicy` | FleetDeploy | How success/failure propagates across matched devices — `AllConnected` (default), `Partial`, or `AllReachable`. |
+| `KeepOutput` | all | `true` (default) stores a named task's result in the run state. `false` keeps it for the current run only (`{Task.<name>…}` still works) — it is never stored, reported, or readable through `{Previous…}` / `{Action…}`. Because it is held only in memory, it does not survive an agent restart: after a resume, `{Task.<name>…}` of a task that finished before the restart is unresolved (use a `\|` fallback, or keep the output). |
+| `Mask` | all | Paths of this task's result hidden (`***`) in every reported copy — status report, API, logs — but never in storage: `output` (the whole value) or `output.<key>` (one key). JSON keys matching `password`, `secret`, `token`, `apikey`, `api_key` are always masked. |
 
 **Reserved fields** (parsed but ignored today):
 
@@ -168,7 +170,7 @@ flowchart LR
 |---|---|
 | **read** | `install.yaml` can be read from disk. |
 | **parse** | Valid YAML that deserializes into a manifest. |
-| **structure + task rules** | `ReleaseId` not empty, `Type` is `Deploy/V2`, at least one action. For the invoked action: every task individually valid, task ordering valid (each `Verification`/`Revert` has a target), every `Group` non-empty, and every rebooting task has a nested `Verification`. |
+| **structure + task rules** | `ReleaseId` not empty, `Type` is `Deploy/V2`, at least one action. For the invoked action: every task individually valid, task ordering valid (each `Verification`/`Revert` has a target), every `Group` non-empty, every rebooting task has a nested `Verification`, and the [run-state rules](#run-state-rules) hold. |
 | **main-release** | The manifest's `ReleaseId` equals the release being deployed. |
 | **agent-version** | Running agent semver ≥ `MinAgentVersion` (skipped if absent/unparsable). |
 | **artifacts** | Across the whole tree the action runs: every release's delivery is `Done` (download status and lifecycle state) with all its artifacts present on the agent's disk; every task's `ExeFile` exists; every `Deploy/v2` target action exists and is itself validated — another release must be a registered dependency of its parent, delivered and ready, and itself a V2 component. A `FleetDeploy/v2` target is checked for existence only (each remote device validates its own tree). |
@@ -196,7 +198,8 @@ flowchart LR
 
 A `Verification` or `Revert` only makes sense when it has something to act on — see
 [Action](./deploy-v2-action) for what triggers each and how nesting works. Validation checks this within
-each `Tasks` list and reports the offending **chain path** (e.g. `Task[1.0.2]`):
+each `Tasks` list and reports the offending **chain path** — the same `taskPath` the deploy log and
+telemetry show — prefixed with the action (e.g. `[action: install] Task[1.0.2]: …`):
 
 - A `Verification` or `Revert` must follow a **step** in the same list — an `Execute`, `Deploy`,
   `FleetDeploy`, or `Group` sibling — or be a child of a task that runs its own handler (an `Execute`).
@@ -204,6 +207,22 @@ each `Tasks` list and reports the offending **chain path** (e.g. `Task[1.0.2]`):
   `Revert` that covers the whole action.
 - A `Verification` or `Revert` that is first in its list, at the top level or directly inside a
   `Group`, is rejected — there is nothing before it to act on.
+
+### Run-state rules
+
+References into the [run state](#run-state-sources) are checked before any task runs, in `Arguments`,
+`Target`, `Header`, `Params`, `Body`, `Message`, both timeouts, `ReleaseId`, and rule `field`s:
+
+- Task `Name`s are unique within an action (case-insensitive).
+- `{Task.<name>}` / `$.task.<name>` and `{Previous.task.<name>}` / `$.previous.task.<name>` name a
+  task of the same action.
+- `{Action.<action>…}` / `$.action.<action>…` names an action of this manifest, and `…task.<name>` a
+  named task in it.
+- The word after `Previous` / `Action.<action>` is a slot field: `task`, `param`, `caller`, `recorded`,
+  `startedAt`, `finishedAt`.
+- The field after a task name is `status`, `code`, `output`, `error`, or `truncated`.
+- `{Previous…}` / `{Action…}` may not read a task with `KeepOutput: false` (it is never stored).
+- `Mask` paths start with `output`.
 
 ### Requirements checklist
 
@@ -251,12 +270,18 @@ Tasks:
 - A skipped task counts as complete for progress, and its status line carries the reason
   (`… — skipped — rule not met (OnRuleUnmet: Skip): <details>`). Its children are skipped
   silently.
-- The rule is still checked right before the task runs, so it sees the device as earlier tasks
-  left it.
+- The rule is checked right before the task runs, and the agent collects the device data again for it
+  (free disk, battery, custom metadata, …), so it sees the device as earlier tasks left it. The same
+  fresh data is used by that task's `{Device.*}` placeholders.
 - **A rule that cannot be evaluated always fails**, whatever `OnRuleUnmet` says. This includes a
   rule that reads a field **missing** from the device data with an operator such as `equals`.
   Version operators (`semver-lt`, `semver-gte`, …) are the exception: they treat a missing field as
-  passing — which is why the example above runs the install when `nodeVersion` is absent.
+  passing — which is why the example above runs the install when `nodeVersion` is absent. Presence
+  operators (`exists`, `not-exists`, `null-or-undefined`, …) read a missing field as `null`, so
+  `{ field: $.param.preRelease, operator: exists, value: true }` is simply unmet when no such param was passed.
+- The rule also sees the run state — `$.task`, `$.param`, `$.caller`, `$.recorded`, `$.previous`,
+  `$.action`, `$.const`, `$.installed` (see [Run-state sources](#run-state-sources)) — and the synced config groups under
+  `$.config`, so `Rule` + `OnRuleUnmet: Skip` is the way to make a step depend on an earlier task's result.
 - `FleetDeploy` ignores `OnRuleUnmet` — its `Rule` selects the target devices.
 
 ## Placeholders — dynamic values at runtime
@@ -293,6 +318,50 @@ the resolved command line becomes `/qn PORT=8080 DEVICE=dev-42 SITE=north`.
 `{Config.*}` reads the device's **synced config groups**. Manifests that used `{Config.*}` for the
 agent's runtime `config.yaml` settings must switch to `{DeviceConfig.*}`.
 :::
+
+### Run-state sources
+
+Values produced while the deploy runs. The current run is read through short sources; a stored run
+through its slot, with the slot's own shape.
+
+| Placeholder | Rule path | Reads |
+|---|---|---|
+| `{Task.<name>.<field>[.<path>]}` | `$.task.<name>.…` | A task of the current run: `status`, `code` (exit / MSI / HTTP code), `output`, `error`, `truncated` (`true` when the output was cut) |
+| `{Param.<key>}` | `$.param.<key>` | This start's [params](./deploy-v2-lifecycle-actions#from-the-api) |
+| `{Caller.release}` / `{Caller.name}` | `$.caller.*` | The calling action; `null` (placeholder unresolved) for a direct start |
+| `{Caller.origin.release}` / `{Caller.origin.name}` | `$.caller.origin.*` | The action that started the calling chain; `null` for a direct start |
+| `{Caller.chain}` | `$.caller.chain` | Names of every calling action, origin first, immediate caller last; empty for a direct start |
+| `{Recorded.<key>}` | `$.recorded.<key>` | Engine-captured values of this run (none yet) |
+| `{Previous.<slot field>…}` | `$.previous.…` | This action's previous run, e.g. `{Previous.task.probe.output}`, `{Previous.param.mode}`, `{Previous.finishedAt}` |
+| `{Action.<action>.<slot field>…}` | `$.action.<action>.…` | Another action's latest finished run (same release), e.g. `{Action.poll-status.task.x.code}` |
+| `{Const.<key>}` | `$.const.<key>` | The release's `const` values, kept on its `install` row: `preRelease` — the release the last `install` replaced |
+| `{Installed.version}` | `$.installed.version` | The highest **installed** version of this release's project on the device when the run started (the same value policies see); empty when none. During an `install` it is the version being upgraded from. |
+
+- **`output`** is the captured text parsed as JSON when it is a JSON object/array/number/bool, else the
+  text. `{Task.probe.output}` is the whole value (an object as compact JSON); `{Task.probe.output.port}`
+  walks into an object and is unresolved on a text output. A string that is exactly one `{Task…}` token
+  inside a `Body` embeds the raw node.
+- **Fallback chain** — `{A|B|text}` tries each alternative left to right: one with a known source is
+  resolved, anything else is literal text and ends the chain. `{Task.probe.output.port|8080}`,
+  `{Param.mode|}` (empty when absent). Works for every source. With no usable alternative the task fails,
+  naming the placeholder.
+- An empty slot, or an unset `recorded` / `const` key, reads as unresolved, so the fallback applies.
+
+```yaml
+- Type: Execute/v2
+  Name: probe
+  DeployType: Script
+  ExeFile: probe.ps1                       # prints {"ready":true,"port":8080}
+- Type: Execute/v2
+  DeployType: API
+  Target: "http://localhost:{Task.probe.output.port|8080}/start"
+  OnRuleUnmet: Skip
+  Rule:
+    conditions:
+      and:
+        - { field: "$.task.probe.output.ready", operator: equals, value: true }
+        - { field: "$.caller.name", operator: not-equals, value: install }
+```
 
 ### Config groups in depth
 

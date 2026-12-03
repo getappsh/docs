@@ -168,6 +168,58 @@ Grace-time retry applies to any task that runs a handler — installs (`Execute`
 capped by `RetryCount`, spaced by `RetryBackoffSec`) is retried within that window until it
 passes or the window elapses, then it fails. A task with none of these runs exactly once.
 
+## Reverting to a given release
+
+A `Deploy`/`FleetDeploy` target can come from a value fixed at start, so "go back to a given release"
+is a plain manifest flow. The caller (API, CDN, orchestrator) may pass the release as a param; otherwise
+the release recorded at the last `install` is used:
+
+```yaml
+Actions:
+  revert:
+    Tasks:
+      - Type: Deploy/v2
+        Name: remove-current
+        Action: uninstall
+      - Type: Deploy/v2
+        Name: reinstall-previous
+        ReleaseId: "{Param.preRelease|Const.preRelease}"   # passed now, else recorded at install
+        Action: install
+        OnRuleUnmet: Skip                  # nothing to go back to
+        Rule:
+          conditions:
+            or:
+              - { field: "$.param.preRelease", operator: exists, value: true }
+              - { field: "$.const.preRelease", operator: exists, value: true }
+```
+
+- **`{Const.preRelease}`** — an `install` start records the project's other release `Installed` on
+  the device (the one this install replaces) on the release's `install` row. With no other installed
+  release nothing is written, so an earlier value is kept.
+- **`{Param.preRelease}`** — a value passed with this start; it wins and is never stored.
+- A placeholder `ReleaseId` reads only `{Param…}` / `{Const…}` (`FleetDeploy/v2`: `{Param…}`), so it
+  resolves **before the first task runs** and its target is validated like a literal one — a missing
+  target fails the action before `remove-current` uninstalls anything.
+- An **empty** result fails the action, unless the task has a `Rule` (as above), which then decides at
+  run time. It never falls back to this release.
+- The resolved release must be a **registered dependency** of this release or a **release of the same
+  project**.
+
+### Building the release id from parts
+
+A placeholder does not have to be the whole `ReleaseId` — it can fill one part of a literal id, with a
+`|` fallback for that part. Pass only the version, and keep a default:
+
+```yaml
+      - Type: Deploy/v2
+        ReleaseId: "7.App@{Param.version|1.0.0}"   # version passed now, else 1.0.0
+        Action: install
+```
+
+- `{ "params": { "version": "1.2.0" } }` → `7.App@1.2.0`; no `version` passed → `7.App@1.0.0`.
+- The same start-time rules apply: only `{Param…}` / `{Const…}`, resolved and validated before the first
+  task runs. A part with no value and no fallback leaves the target unresolved (empty).
+
 ## See also
 
 - [Tasks](./deploy-v2-tasks)

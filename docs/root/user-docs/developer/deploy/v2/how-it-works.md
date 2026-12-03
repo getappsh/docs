@@ -120,14 +120,49 @@ The input a task resolves depends on its `DeployType`: a file installer
 either phase times out, or the process exits non-zero / the API returns non-2xx, the task
 fails and the deploy stops.
 
+What each handler captures as the task's result (`code`, `output`):
+
+| Handler | `code` | `output` |
+|---|---|---|
+| `Script`, `RPM`, `DEB` and their uninstallers | exit code | trimmed stdout |
+| `MSI`, `MSI_Uninstall` | exit code (e.g. `0`, `3010`, `1605`) | — |
+| `API` | HTTP status | response body (headers are not captured) |
+| `SSE` | — | the matched frame (compact JSON) |
+| `Deploy`, `FleetDeploy`, `Group` | — | — (status and error only) |
+
+Under a retry policy the result of the attempt that is kept (the passing one, or the last one of a
+failed task) is the task's result. Text over **64 KiB** is truncated, with a warning in the deploy log,
+and the task's result is marked `truncated: true` (readable as `{Task.<name>.truncated}`). A cut JSON
+output is no longer valid JSON, so it is kept as text.
+
+## Run state
+
+Each action of a release keeps a small persistent **run state** on its status row, so values that
+are only known at run time flow between tasks, runs, and actions:
+
+| Slot | Holds |
+|---|---|
+| `current` | The run in progress — or the latest run, until the action starts again: `startedAt`, `finishedAt`, `param`, `caller`, `recorded`, and `task` (results of its named tasks with `KeepOutput: true`). |
+| `previous` | The run before `current`, same shape. |
+| `pending` | A start waiting to run (reserved — nothing writes it yet). |
+| `const` | On the `install` row only: release-lifetime values any action of the release can read (reserved — nothing writes it yet); removed with the release on uninstall. |
+
+- **A fresh start** (a repeatable action, or a once action with nothing to resume) moves `current`
+  into `previous` and opens an empty `current`; `pending` and `const` are kept.
+- **A resume** keeps `current`, so the tasks that already finished keep their stored results.
+- **The run's end** (done or failed) only stamps `finishedAt`; nothing moves until the next start.
+  A paused, cancelled, or crashed run also stays in `current` until the next fresh start.
+
+Tasks and rules read the state through the [run-state sources](./deploy-v2-tasks#run-state-sources).
+
 ## Crash recovery & resume
 
 Every task's status and timestamps are persisted to the agent database, **per action**, as they
 change. If the agent restarts mid-deploy and the same action is requested again, the engine
 reloads saved state, **skips tasks already `Done`**, and resumes from the first unfinished task.
-Task *definitions* always come fresh from the manifest — only *progress* is restored. A
-[repeatable](./deploy-v2-lifecycle-actions#once-vs-repeatable) action is the exception: it starts
-fresh on every run (except when resuming after a planned reboot).
+Task *definitions* always come fresh from the manifest — only *progress* (and the [run state](#run-state))
+is restored. A [repeatable](./deploy-v2-lifecycle-actions#once-vs-repeatable) action is the exception: it
+starts fresh on every run (except when resuming after a planned reboot).
 
 ## Cancellation
 

@@ -135,10 +135,48 @@ state. The same rule applies to the view of child devices on their orchestrator.
 
 | Request | What it does |
 |---|---|
-| `POST /api/v2/deploy/action/{catalog_id}/{action}` | Start the action. Optional `force_resume` query flag. Returns the action's status. |
+| `POST /api/v2/deploy/action/{catalog_id}/{action}` | Start the action, with an optional JSON body `{ "params": { … } }` (no body ≡ no params). Returns the action's status. |
 | `GET /api/v2/deploy/action/{catalog_id}/{action}` | That action's status (`404` until it has run once). |
 | `POST /api/v2/deploy/action/{catalog_id}/{action}/pause` | Pause the running action (`404` when it isn't running). A later start resumes it. |
 | `GET /api/v2/deploy/{catalog_id}/actions` | The release's actions, each with its `repeatable` flag. |
+
+**Params.** A start may carry `key → value` text params, plus an optional `nested` list naming the
+keys that also reach every action this start calls (local `Deploy/v2` and `FleetDeploy/v2` children
+alike; they stay nested all the way down). By default nothing is nested.
+
+```json
+{ "params": { "repeatable": "true", "preRelease": "ID.App@1.2.0" }, "nested": ["repeatable"] }
+```
+
+- **Every param** is readable in each action it reaches as `{Param.<key>}` / `$.param.<key>`.
+- **A param named like a property of the action's YAML** (first letter's case ignored — `repeatable`
+  for `Repeatable`) **overrides that property** for this run; e.g. `"repeatable": "true"` re-runs a once
+  action that is already `Done`. The value is read as YAML (`true` → a boolean); a value that doesn't
+  fit is ignored with a warning. `Tasks` is never overridden. Task fields are made overridable by writing
+  them as placeholders, e.g. `ExecutionTimeoutMin: "{Param.timeout|15}"`.
+- **`forceResume: "true"`** is a plain param the engine reads: it forces a resume past persisted
+  task-state drift (an edited `install.yaml`).
+- An entry in `nested` with no value in `params` is ignored with a warning.
+
+```bash
+curl -X POST http://localhost:2220/api/v2/deploy/action/ID.App@2.0.0/revert \
+  -H 'Content-Type: application/json' \
+  -d '{ "params": { "preRelease": "ID.App@1.2.0" } }'
+```
+
+An overridden property is logged at `info`, and the run keeps its params (and `nested` keys) in its
+[run state](./deploy-v2-how-it-works#run-state), so it is visible why the run behaved differently.
+
+A start that **resumes** an earlier run (a once action continuing from its last incomplete task, or a run
+continuing after a reboot) keeps the params that run was started with, so every task sees the same values.
+New params on a resume are ignored with a warning in the deploy log — only `forceResume` applies. To run
+with new params, start a fresh run (e.g. pass `repeatable: "true"`).
+
+:::caution `force_resume` is deprecated
+The `force_resume` query flag (on this endpoint and on `POST /api/v2/deploy/start/{catalog_id}`)
+still works as an alias of a **nested** `forceResume` param (a value in the body wins) and logs a
+deprecation warning. Pass `{ "params": { "forceResume": "true" }, "nested": ["forceResume"] }` instead.
+:::
 
 Responses to know:
 
@@ -154,7 +192,8 @@ marks that action `Error`.
 
 The older install-only endpoints — `POST /api/v2/deploy/start/{catalog_id}`,
 `GET /api/v2/deploy/{catalog_id}` and `POST /api/v2/deploy/pause/{catalog_id}` — still work and act
-on the `install` action. They are deprecated in favor of the action endpoints above.
+on the `install` action; the start accepts the same optional `{ "params": …, "nested": … }` body. They
+are deprecated in favor of the action endpoints above.
 
 ### Listing actions without a delivery
 
@@ -189,7 +228,14 @@ Tasks:
 
 - **`ReleaseId`** is optional — omitted (or equal to the manifest's own) means **this release**.
   Any other release must be a registered dependency (see [Orchestrator](./deploy-v2-orchestrator)).
-- A self-targeted action must exist in this manifest, or the manifest is rejected.
+  It may also be a placeholder reading `{Param…}` / `{Const…}` such as `{Param.preRelease|Const.preRelease}`,
+  resolved before the first task runs (see
+  [Reverting to a given release](./deploy-v2-action#reverting-to-a-given-release)).
+- A self-targeted action must exist in this manifest, or the manifest is rejected. Any action of this
+  release may be invoked, `install` included: a done `install` is skipped as already done unless the
+  start passes `repeatable` as a nested param, which re-runs it. An action calling itself is a cycle.
+- Only the params the start marked [`nested`](#from-the-api) reach the invoked action (still marked
+  nested); other params stay with the action they were passed to.
 - `Action/v2` and `FleetAction/v2` are accepted as aliases of `Deploy/v2` and `FleetDeploy/v2`.
 - The invoked action's progress and messages roll up onto the calling task, like any nested
   deploy.
@@ -201,20 +247,22 @@ will become an error — write the action explicitly.
 
 ### From the CDN / orchestrator
 
-`POST /api/cdn/devices/action` accepts an `action` inside the payload for `deployStart` and
-`deployPause`:
+`POST /api/cdn/devices/action` accepts an `action`, `params`, and `nested` inside the payload for
+`deployStart` (`action` also for `deployPause`):
 
 ```json
 {
   "action": "deployStart",
   "devices": ["device-17"],
-  "payload": { "catalogId": "ID.MyService@3.2.0", "action": "restart" }
+  "payload": { "catalogId": "ID.MyService@3.2.0", "action": "restart", "params": { "mode": "fast" }, "nested": ["mode"] }
 }
 ```
 
-The action travels to child agents in the managed-command payload, and their status reports
-carry it back, so each action is tracked separately on the orchestrator too. An omitted `action`
-means `install`.
+The action and params travel to child agents in the managed-command payload (`params` and
+`nestedParams` on `ReactiveCommandEventDto`), and their status reports carry the action back, so each
+action is tracked separately on the orchestrator too. An omitted `action` means `install`. The
+payload's `force` flag is deprecated: it is copied into a nested `params.forceResume` (a value in
+`params` wins).
 
 ## Validation is per action
 
@@ -226,6 +274,27 @@ blocks an unrelated one; it is validated when it is itself run.
 Loops are rejected by **release + action**: `A → B → A` across releases and
 `configuration → restart → configuration` within one release both fail with an
 "action cycle detected" / "dependency cycle detected" error.
+
+A loop through a `Deploy/v2` task that has a `Rule` is a **conditional cycle** and passes validation —
+the rule is its stop condition. At run time an action is still never re-entered while it runs: if the
+rule lets the call through, that task fails with the cycle error. Gate the call on the calling chain:
+
+```yaml
+Actions:
+  reload:
+    Tasks:
+      - Type: Deploy/v2
+        Action: configuration
+        OnRuleUnmet: Skip
+        Rule:
+          conditions:
+            and:
+              # skip when configuration is already running above this reload
+              - { field: "$.caller.chain", operator: not-contains, value: configuration }
+```
+
+`$.caller.chain` lists every calling action, the origin first; `$.caller.origin` is the action that
+started the chain. On a direct start the chain is empty, so the call runs.
 
 ## Status and logs
 

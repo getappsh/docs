@@ -65,6 +65,16 @@ At runtime the agent enforces all of these; a failure appears in
 | `Task[…]: a task with CausesReboot: true must have a nested Verification child` | A rebooting task with no nested `Verification` | Add a `Verification` child under the reboot task |
 | `Task[…]: SSE Verification requires a Message object` | An `SSE` verification with no `Message` | Add a `Message` object to match stream frames |
 | `Task[…]: … requires an ExeFile or a Target` / `requires a Target` | A removal/API/SSE method missing its handle/endpoint | Supply `ExeFile` or `Target` as the method needs |
+| A `{Task.<name>…}` resolves empty / fails | The task is unnamed, hasn't run yet in this run, its result has no such path (e.g. `output.<key>` on a text output), or it has `KeepOutput: false` — never readable through `{Previous…}` / `{Action…}`, and lost on a resume after an agent restart | Give the task a `Name`; order it before the reader; check what the handler captures; add a `|` fallback (`{Task.probe.output.port|8080}`) |
+| "Cannot resolve argument placeholder: `{A|B}` — no alternative resolved" | No alternative of a fallback chain resolved and there is no literal tail | Add a literal tail (`{A|B|default}` or `{A|}` for empty) |
+| "task Name '…' is not unique" | Two tasks of one action share a `Name` (case-insensitive) | Rename one |
+| "'…' names task '…' which is not a named task of that action" | A `{Task…}` / `{Previous.task…}` / `{Action.<a>.task…}` or `$.…` rule path names a task that doesn't exist there | Fix the name, or add `Name` to the task |
+| "'…' names action '…' which is not defined in this manifest" | `{Action.<a>…}` names a missing action | Fix the action name |
+| "… is not a run slot field" / "… is not a task result field" | A path after `Previous` / `Action.<a>` is not `task`/`param`/`caller`/`recorded`/`startedAt`/`finishedAt`, or after a task name is not `status`/`code`/`output`/`error` | Fix the path |
+| "… has KeepOutput: false and is never stored" | A stored-run reference to a task that keeps no output | Remove `KeepOutput: false`, or read it as `{Task…}` within the same run |
+| "Task[…].mask: '…' must start with 'output'" | A `Mask` path outside the task output | Use `output` or `output.<key>` |
+| "target release resolved empty" | A placeholder `ReleaseId` resolved to nothing (e.g. the param was not passed) | Pass the param, or gate the task with a `Rule` + `OnRuleUnmet: Skip` |
+| "target release … is neither a registered dependency of … nor a release of the same project" | A placeholder `ReleaseId` resolved to an unrelated release | Pass a dependency or a release of the same project |
 
 ## Best practices
 
