@@ -40,7 +40,7 @@ contradicts the key is a `400`.
 | `failOnError` | Answer `422` (with the results) when a document failed, so a script or an install task fails too. |
 | `onConflict` | `newest-wins`, the only policy (the default). |
 | `artifactBase` | Releases and config revisions whose files were copied to this server's storage: where, as `<artifactBase>/<project>/<version>/<name>` (config files: `<artifactBase>/<project>/<semVer>/[<group>/]<name>`). For example `s3://getapp-artifacts/releases`. |
-| `filesListed` | Used with `artifactBase`: which files you copied yourself into the `artifactBase` location (e.g. `s3://getapp-artifacts/releases`), one per line, as in a snapshot's `files.txt` (`<project> <version> <name> [<sha256>]`, e.g. `getapp-agent 1.5.0 getapp-agent-1.5.0.rpm`). The import looks for a listed file at `<artifactBase>/<project>/<version>/<name>` and checks its size and sha256 against the document (the sha256 on the line is ignored). A listed file that is missing or different makes the release `pending`; a file that is not listed and not found otherwise makes it `files-not-here`. |
+| `filesListed` | With `artifactBase`: the `files.txt` lines of the files placed there (`<project> <version> <name> <sha256>`). |
 
 Options are query parameters (`?dryRun=true`). They may also be written in the body: a document with only
 `options:` sets them for the whole file, and a document may carry its own as top-level fields.
@@ -105,7 +105,8 @@ across scaled instances):
    (`waits for Project/a, ...`). See [Pending resources](#pending-resources).
 3. **Apply.** The resource is created or updated (`created` / `updated`). Releases and config revisions
    bind their files: a file already in this server's bucket at the same object key, or uploaded with the same
-   sha256, or placed under `artifactBase`. A release whose files are not here is `files-not-here`; importing it
+   sha256, or placed under `artifactBase`. A release whose files are not all here is still written, and its
+   result is `files-not-here` (see [Releases with missing files](#releases-with-missing-files)); importing it
    again after the files arrive completes it.
 4. **Record.** The result is stored in `transfer_record` (with the document when it must be retried).
 
@@ -148,10 +149,25 @@ Several answer with a summary:
 | `created` / `updated` | Written. |
 | `skipped` | This server's copy is newer or the same (`reason` says which). |
 | `pending` | A referenced resource is missing (`waitingFor`); applied automatically when it is imported. |
-| `files-not-here` | A release or config revision whose files are not on this server yet. |
+| `files-not-here` | A release or config revision whose files are not on this server yet. A release is written anyway, with those files in error state. |
 | `failed` | An error (`reason`). With `failOnError=true` the whole answer is `422`. |
 
 `"result": "failed"` in the summary means at least one document failed; the others were still imported.
+
+### Releases with missing files
+
+Missing files never fail a release import. A file that is not on this server, or whose content differs (size or
+sha256), is attached to the release as an upload in `error` state, with the reason in its error. The
+release's status:
+
+| Source status | Status here while files are missing |
+|---|---|
+| `released` | `in_review`: it is not offered to agents until its files arrive |
+| any other | the same as on the source |
+
+The result is `files-not-here`, and its `reason` lists the files and the status change. Importing the release
+again once the files are on this server (same object key, or under `artifactBase`) replaces the error uploads
+with the real files and gives the release its source status.
 
 ## Roles, user groups and users
 
@@ -160,19 +176,33 @@ roles before the groups that map them, parent groups before their subgroups, and
 Something that already exists on this server is `skipped` and is **not** updated (newest-wins does not apply
 to roles, user groups and users):
 
-- **Role.** There are two kinds of roles:
-  - *Basic roles* are single permissions (for example `create-project`). They are part of GetApp: each
-    server version comes with its own set, and an import cannot add one. A basic role this server does not
-    have (for example, one added in a newer GetApp version) is `failed`.
-  - *Composite roles* group basic roles into one role that can be given to a group (for example
-    `contributor` holds `create-project`, `create-release`, ...). GetApp comes with some; others are
-    created by an administrator. A composite role this server does not have is created here with the same
-    child roles.
-- **UserGroup.** Created under its parent group, with its attributes and role mappings. If the parent group
-  does not exist here, the result is `failed`.
-- **User.** Existing users (same username) are skipped. A new user is created in the groups that exist here
-  and must set a new password (`UPDATE_PASSWORD`). Groups that are missing are left out and listed in the
-  result's `reason`.
+- **Role.** A custom composite role is created with the child roles this server has; children it does not
+  have are left out and listed in the `reason`. A non-composite role this server does not know is `skipped`
+  (the app's own roles come with the server version): a missing role never fails the import.
+- **UserGroup.** Created under its parent group, with its attributes and the role mappings of roles this
+  server has; the others are left out and listed in the `reason`. If the parent group does not exist here,
+  the result is `failed`.
+- **User.** Existing users (same username) are skipped. A new user is created in the groups that exist here.
+  Groups that are missing are left out and listed in the result's `reason`.
+
+**Passwords.** Passwords are never exported. To give a new user a password, add it to the user's document
+before importing:
+
+```yaml
+key: User/dana
+version: v2
+timestamp: '2026-11-16T12:00:00.000Z'
+dependsOn: [UserGroup/lab/night-shift]
+data:
+  username: dana
+  email: dana@getapp.local
+  groups: [/lab/night-shift]
+  password: Change-Me-1
+  temporaryPassword: true   # default: the user must replace it at first login; false keeps it
+```
+
+Without `password`, the user must set a password at first login (`UPDATE_PASSWORD`). The password is used only
+when the user is created; an existing user is skipped and keeps its password.
 
 With `dryRun=true`, a group the same request would create counts as existing for its subgroups and users.
 

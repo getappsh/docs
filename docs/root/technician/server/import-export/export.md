@@ -93,8 +93,9 @@ resource:
 
 So exporting `User/dana` also exports her groups, their parent groups and the roles mapped to them. Service
 accounts are not exported. A user's `timestamp` is when the user was created; a role's or group's is the
-export time (no change time is kept for them). Credentials never leave the server: imported users
-must set a new password.
+export time (no change time is kept for them). Credentials never leave the server: passwords are never
+exported. On import, a new user gets the `password` you add to its document, or must set one at first login
+(see [Import](./import#roles-user-groups-and-users)).
 
 ```yaml
 ---

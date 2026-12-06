@@ -60,6 +60,7 @@ The response is a JSON summary; `?format=manifest` downloads the generated `inst
   "dependencies": ["1.test@5.0.0", "46.dockers@1.0.0"],
   "targetOs": "windows",
   "serverPlatform": "server_platform",
+  "serverComponentsFrom": "system-update",
   "serverDependencies": ["1.test@5.0.0"],
   "customScripts": [],
   "manifest": "ReleaseId: ..."
@@ -92,18 +93,23 @@ Config projects cannot be release dependencies; `get-out` fetches their files th
 
 ### Server components
 
-The target server's own components travel with the snapshot and are installed before the import. They are
-taken from the platform named in the request's `serverPlatform`. When the request has no `serverPlatform`,
-the platform comes from the `TRANSFER_SERVER_PLATFORM` environment variable of the upload service (see
-[Settings](#settings-upload-service)). For that platform, the snapshot takes the
-**latest released release of every project offered to the platform's device types** (config projects
-excepted; latest = highest semver, else the most recently released). Those releases:
+The target server's own components travel with the snapshot and are installed before the import. For the
+platform `serverPlatform` (default `TRANSFER_SERVER_PLATFORM` on the upload service), the snapshot takes:
+
+1. the **latest released release of each system update project** of the platform, when it has one (the
+   system update's own dependencies are the components);
+2. otherwise, the **latest released release of every project offered to the platform's device types** (config
+   projects excepted).
+
+Latest = highest semver, else the most recently released. The response's `serverComponentsFrom` says which
+was used (`system-update` or `latest-releases`). Those releases:
 
 - are dependencies of the snapshot (downloaded with it, not installed by `install` / `GetOut`);
 - are installed by `GetIn-<os>`, one `Deploy/v2` task each, **before** the get-in script runs.
 
-Without a platform in the request or in `TRANSFER_SERVER_PLATFORM`, the request is a `400` — unless it sets
-`includeServerDependencies: false`. An unknown platform is a `404`. Each server component must be a
+Without a platform in the request or in `TRANSFER_SERVER_PLATFORM`, the snapshot is created without server
+components (as with `includeServerDependencies: false`). A platform that is given or configured but does not
+exist on this server is a `404`. Each server component must be a
 Deploy/V2 release (it has its own `install.yaml`), or its GetIn task fails.
 
 ## install.yaml
@@ -169,7 +175,7 @@ task in `GetIn-<os>`; their dependency line reads `not installed (get-in reads .
 | Action | Runs | Where |
 |---|---|---|
 | `install` | `GetOut-<targetOs>` | On the agent that downloads the snapshot (runs once, on install) |
-| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the docker images images  (repeatable) |
+| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the images again (repeatable) |
 | `GetIn-linux` / `GetIn-windows` | `install` of each server component, then `get-in` | On the agent that can reach the target server (repeatable) |
 | `GetIn-dry-run-linux` / `GetIn-dry-run-windows` | `get-in` with `--dry-run` / `-DryRun`; no server component installed | Reports what the import would do, writing nothing |
 
@@ -205,11 +211,9 @@ scripts it used in `customScripts`.
 
 ## Settings (upload service)
 
-Environment variables of the upload service.
-
-| Variable | Default | Meaning |
+| Variable | Default | Meaning |Á
 |---|---|---|
-| `TRANSFER_SERVER_PLATFORM` | — | Name of the platform of the GetApp server, used when a snapshot request has no `serverPlatform`. Set it to the platform your server components are offered to (e.g. `server_platform`). |
+| `TRANSFER_SERVER_PLATFORM` | — | Default `serverPlatform` |
 | `TRANSFER_SNAPSHOT_PROJECT` | `getapp-server-snapshots` | Default project of the snapshot releases |
 | `TRANSFER_SOURCE_NAME` | `BASE_PATH` | Server name written into the documents |
 | `TRANSFER_SCRIPTS_DIR` | `scripts/snapshot` | Where the default scripts are read from (a missing script fails the snapshot) |

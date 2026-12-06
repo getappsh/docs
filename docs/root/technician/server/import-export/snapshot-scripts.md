@@ -73,7 +73,9 @@ A config file that does not arrive, a missing image or a missing docker makes it
 
 1. **Files.** Uploads to the target MinIO, at the object key each file has on the source:
    - the installation files of every release in `resources.yaml` that this agent downloaded, after checking
-     their sha256 (releases this agent did not download are reported and skipped);
+     their sha256 (releases this agent did not download are reported and skipped). A file of a downloaded
+     release that is missing or has another sha256 is reported and not uploaded; the import still runs and
+     sets that file in error state (see [Import](./import#releases-with-missing-files));
    - the config files get-out fetched: a device config revision's files from its device folder, a config map's
      files from any device folder holding them with the same sha256.
 
@@ -87,7 +89,7 @@ A config file that does not arrive, a missing image or a missing docker makes it
    and config revisions arrive with their files. It prints what did not import (`pending`, `files-not-here`,
    `failed`) and the counts.
 
-When a file or an image fails, nothing is imported.
+When an upload of a file or an image fails, nothing is imported.
 
 `--dry-run` / `-DryRun` (the `GetIn-dry-run-<os>` actions) checks the local files and images and asks the target
 what the import would do (`?dryRun=true`). Nothing is uploaded, pushed or written.

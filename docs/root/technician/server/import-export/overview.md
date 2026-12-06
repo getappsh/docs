@@ -129,7 +129,8 @@ key: Project/46.dockers
   [Import](./import#pending-resources)).
 - **Files are bound by sha256.** Releases and config revisions reference their files; the import binds a
   file that is already on the target (same object key or same sha256). Otherwise the result is
-  `files-not-here`, and a later import retries.
+  `files-not-here`: the release is still written, with the missing files in error state (and `in_review`
+  when it is released on the source), and a later import completes it.
 - **Results:** every document reports one of `created`, `updated`, `skipped`, `pending`, `files-not-here`,
   `failed`.
 
