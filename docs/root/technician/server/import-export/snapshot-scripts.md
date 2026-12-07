@@ -89,8 +89,8 @@ A config file that does not arrive, a missing image or a missing docker makes it
    `dockerRegistry` images are not pushed and keep their names.
 
    An image that cannot be pushed — the login failed, the image is not in docker, or the push failed — does
-   not stop get-in. It is reported, and passed to the import as missing (`missingImages`): the releases
-   using it are imported **in review** (`in_review` when published on the source), like a release with a
+   not stop get-in. It is reported and marked `missing: true` on its image entry in `resources.yaml`: the
+   releases using it are imported **in review** (`in_review` when published on the source), like a release with a
    missing file. Run GetIn again once the registry works.
 3. **Nexus.** When `nexusRegistry` is set, points the GetApp server that `GetIn` just installed at the Nexus
    registry: `helm upgrade <helmRelease> <chart> -n <helmNamespace> --reuse-values --set-string

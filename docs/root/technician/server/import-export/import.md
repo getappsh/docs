@@ -26,7 +26,7 @@ also accepted:
 |---|---|
 | Multi-document YAML (the export format) | `--- key: Project/a ... --- key: Release/a@1 ...` |
 | One document holding a list | `{ "options": { "dryRun": true }, "documents": [ {...}, {...} ] }` |
-| A wrapped document with its own options | `{ "document": {...}, "arguments": { "artifactBase": "s3://..." } }` |
+| A wrapped document with its own options | `{ "document": {...}, "arguments": { "dryRun": true } }` |
 | Base64 (generated install.yaml tasks) | `{ "documentBase64": "<base64 of the YAML>", "failOnError": true }` |
 
 Each document is identified by its `key`. Older documents with `kind` + `id` are accepted; a `kind` that
@@ -39,13 +39,14 @@ contradicts the key is a `400`.
 | `dryRun` | Report what would happen for each document; write nothing. |
 | `failOnError` | Answer `422` (with the results) when a document failed, so a script or an install task fails too. |
 | `onConflict` | `newest-wins`, the only policy (the default). |
-| `artifactBase` | Releases and config revisions whose files were copied to this server's storage: where, as `<artifactBase>/<project>/<version>/<name>` (config files: `<artifactBase>/<project>/<semVer>/[<group>/]<name>`). For example `s3://getapp-artifacts/releases`. |
-| `filesListed` | With `artifactBase`: the `files.txt` lines of the files placed there (`<project> <version> <name> <sha256>`). |
-| `missingImages` | Docker images (as named in the documents) that are not in this server's registry — get-in sends those it could not push. Their releases are imported as [missing files](#releases-with-missing-files) are: `files-not-here`, and `in_review` when published on the source. |
 
 Options are query parameters (`?dryRun=true`). They may also be written in the body: a document with only
 `options:` sets them for the whole file, and a document may carry its own as top-level fields.
 Query parameters win over the body; a document's own options win over the file's.
+
+Options are only about the request. Everything about the resources comes from the documents: files are found by
+their `sha256` and `path`, and a release image that is not in this server's registry is marked `missing: true` in
+the document (see [Releases with missing files](#releases-with-missing-files)).
 
 ## What happens
 
@@ -105,8 +106,8 @@ across scaled instances):
 2. **References.** Anything the document references that does not exist here makes it `pending`
    (`waits for Project/a, ...`). See [Pending resources](#pending-resources).
 3. **Apply.** The resource is created or updated (`created` / `updated`). Releases and config revisions
-   bind their files: a file already in this server's bucket at the same object key, or uploaded with the same
-   sha256, or placed under `artifactBase`. A release whose files are not all here is still written, and its
+   bind their files: a file already in this server's bucket at its `path` (the object key on the source), or
+   uploaded with the same sha256. A release whose files are not all here is still written, and its
    result is `files-not-here` (see [Releases with missing files](#releases-with-missing-files)); importing it
    again after the files arrive completes it.
 4. **Record.** The result is stored in `transfer_record` (with the document when it must be retried).
@@ -167,11 +168,22 @@ release's status:
 | any other | the same as on the source |
 
 The result is `files-not-here`, and its `reason` lists the files and the status change. Importing the release
-again once the files are on this server (same object key, or under `artifactBase`) replaces the error uploads
+again once the files are on this server (at their `path`, or uploaded with the same sha256) replaces the error uploads
 with the real files and gives the release its source status.
 
-Docker images work the same way: a release with an image listed in `missingImages` is imported with the same
-status rule, and its `reason` lists the images. Importing it again without them gives it its source status.
+Docker images work the same way. An image entry marked `missing: true` (get-in marks the images it could not
+push to this server's registry) gets the release imported with the same status rule, and its `reason` lists the
+images. Importing it again without the mark gives it its source status.
+
+```yaml
+key: Release/46.dockers@1.0.0
+data:
+  # ...
+  images:
+    - name: api
+      imageUrl: registry.local/team/api:1.0.0
+      missing: true
+```
 
 ## Import history: what was imported, what is missing
 
@@ -285,10 +297,11 @@ With `dryRun=true`, a group the same request would create counts as existing for
 
 ## Examples
 
-A single release whose files you already copied to this server's storage:
+A single release whose files you already copied to this server's bucket, at the `path` each file has in the
+document:
 
 ```bash
-curl -X POST "$GETAPP/api/v2/import?artifactBase=s3://getapp-artifacts/releases&filesListed=getapp-agent%201.5.0%20getapp-agent-1.5.0.rpm%203b4f...&failOnError=true" \
+curl -X POST "$GETAPP/api/v2/import?failOnError=true" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/yaml' --data-binary @release.yaml
 ```
 
