@@ -41,6 +41,7 @@ contradicts the key is a `400`.
 | `onConflict` | `newest-wins`, the only policy (the default). |
 | `artifactBase` | Releases and config revisions whose files were copied to this server's storage: where, as `<artifactBase>/<project>/<version>/<name>` (config files: `<artifactBase>/<project>/<semVer>/[<group>/]<name>`). For example `s3://getapp-artifacts/releases`. |
 | `filesListed` | With `artifactBase`: the `files.txt` lines of the files placed there (`<project> <version> <name> <sha256>`). |
+| `missingImages` | Docker images (as named in the documents) that are not in this server's registry — get-in sends those it could not push. Their releases are imported as [missing files](#releases-with-missing-files) are: `files-not-here`, and `in_review` when published on the source. |
 
 Options are query parameters (`?dryRun=true`). They may also be written in the body: a document with only
 `options:` sets them for the whole file, and a document may carry its own as top-level fields.
@@ -168,6 +169,82 @@ release's status:
 The result is `files-not-here`, and its `reason` lists the files and the status change. Importing the release
 again once the files are on this server (same object key, or under `artifactBase`) replaces the error uploads
 with the real files and gives the release its source status.
+
+Docker images work the same way: a release with an image listed in `missingImages` is imported with the same
+status rule, and its `reason` lists the images. Importing it again without them gives it its source status.
+
+## Import history: what was imported, what is missing
+
+Every import is recorded per resource (its **latest** result). Two endpoints read it; each lists only the kinds the
+caller may export or import. Role / UserGroup / User go to the identity provider and have no history.
+
+**`GET /api/v2/import/history`** — every imported resource, latest import first:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "$GETAPP/api/v2/import/history?results=pending,failed&search=getapp-agent"
+```
+
+```json
+{
+  "total": 2, "page": 1, "pageSize": 50,
+  "counts": { "created": 118, "updated": 4, "pending": 1, "failed": 1 },
+  "items": [
+    {
+      "key": "Rule/In Netanya", "kind": "Rule", "id": "In Netanya",
+      "result": "pending", "reason": "waits for DeviceType/laptop", "waitingFor": ["DeviceType/laptop"],
+      "source": "global-staging", "importedBy": "dana@getapp.local",
+      "firstImportedAt": "2026-12-06T09:12:00.000Z", "lastImportedAt": "2026-12-06T09:40:00.000Z"
+    }
+  ]
+}
+```
+
+| Query | Meaning |
+|---|---|
+| `kinds` | Comma-separated kinds (default: every kind the caller may read) |
+| `results` | Comma-separated results, e.g. `pending,files-not-here,failed` |
+| `importedBy` | Part of the importer's email or user name |
+| `search` | Part of the key, e.g. `getapp-agent` |
+| `from`, `until` | Last import within this range (ISO-8601) |
+| `page`, `pageSize` | Default `1` and `50` (at most `500`) |
+
+`counts` counts the resources per result with the same filters (except `results`).
+
+**`GET /api/v2/import/pending`** — every resource whose import did not finish (`pending`, `files-not-here`,
+`failed`), with what is missing:
+
+```json
+{
+  "total": 2,
+  "counts": { "pending": 1, "files-not-here": 1 },
+  "items": [
+    {
+      "key": "Rule/In Netanya", "result": "pending", "importedBy": "dana@getapp.local", "lastImportedAt": "...",
+      "missing": [
+        { "key": "Release/getapp-agent@1.5.0", "state": "pending", "reason": "waits for Project/getapp-agent" },
+        { "key": "DeviceType/laptop", "state": "not-imported" }
+      ],
+      "blocks": []
+    },
+    {
+      "key": "Release/getapp-agent@1.5.0", "result": "files-not-here",
+      "reason": "1 file(s) in error state (not here: agent.rpm); release set to in_review",
+      "missing": [], "blocks": ["Rule/In Netanya"]
+    }
+  ],
+  "notImported": [{ "key": "DeviceType/laptop", "neededBy": ["Rule/In Netanya"] }]
+}
+```
+
+- **`missing`** — each key a pending resource waits for, and why it is not there: `pending`, `failed` or
+  `files-not-here` (its own import, with its reason), `not-imported` (no import brought it: import it), or
+  `imported` (it arrived since; the next import of the waiting resource applies it).
+- **`blocks`** — the unfinished resources waiting for this one.
+- **`notImported`** — the keys no import brought here, with the resources that need them: importing those
+  finishes the pending ones.
+- A `files-not-here` or `failed` resource says why in `reason` (the missing files or images, the error).
+
+Filters: `kinds`, `results` (some of the three), `importedBy`, `search`.
 
 ## Roles, user groups and users
 

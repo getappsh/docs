@@ -25,7 +25,7 @@ flowchart LR
 ```bash
 curl -X POST "$GETAPP/api/v2/server-snapshot" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{ "serverPlatform": "server_platform", "targetOs": "windows", "publish": true }'
+  -d '{ "publish": true }'
 ```
 
 | Body field | Default | Meaning |
@@ -35,14 +35,14 @@ curl -X POST "$GETAPP/api/v2/server-snapshot" \
 | `includeUsers` | `true` | Include the roles, user groups and users, as `Role`, `UserGroup` and `User` documents (needs `view-user`). |
 | `includeConfigProjects` | `true` | Include config projects (device config projects, config maps) with their active revision. |
 | `includeAllConfigRevisions` | `false` | Every revision of each config project (archived and draft too). |
-| `targetOs` | `windows` | OS of the agent that downloads the snapshot: its `install` runs `GetOut-<targetOs>`. |
 | `includeServerDependencies` | `true` | Include the [server components](#server-components). |
-| `serverPlatform` | `TRANSFER_SERVER_PLATFORM` | Platform of the GetApp server whose components are included. |
-| `project` | `TRANSFER_SNAPSHOT_PROJECT`, else `getapp-server-snapshots` | Project holding the snapshot releases (created when missing). |
+| `serverPlatform` | `TRANSFER_SERVER_PLATFORM`, else `centralized` | [Server platform](#server-platform): the platform whose components are included, and that a new snapshot project targets. |
+| `project` | `TRANSFER_SNAPSHOT_PROJECT`, else `getapp-server-snapshots` | Project holding the snapshot releases (created when missing, as a system update of the server platform). |
 | `version` | current UTC time, e.g. `2026.11.29-t095822` | Release version. An existing version is a `409`. |
 | `name` | `<project>-<version>` | Release name. |
 | `source` | `TRANSFER_SOURCE_NAME`, else `BASE_PATH` | Server name written into every document. |
 | `publish` | `true` | Release the snapshot (offerable to agents); `false` leaves it a draft. |
+| `targetOs` | — | Leave out for the default layout (one action per step, tasks gated by `OnRuleUnmet: Skip`). Set `linux` / `windows` for agents that don't support `OnRuleUnmet`: see [Per-OS actions](#per-os-actions). |
 
 The response is a JSON summary; `?format=manifest` downloads the generated `install.yaml` instead.
 
@@ -58,8 +58,7 @@ The response is a JSON summary; `?format=manifest` downloads the generated `inst
   "skipped": [],
   "artifacts": [{ "name": "install.yaml", "size": 4123, "sha256": "..." }],
   "dependencies": ["1.test@5.0.0", "46.dockers@1.0.0"],
-  "targetOs": "windows",
-  "serverPlatform": "server_platform",
+  "serverPlatform": "centralized",
   "serverComponentsFrom": "system-update",
   "serverDependencies": ["1.test@5.0.0"],
   "customScripts": [],
@@ -78,7 +77,7 @@ Every artifact is an **installation file** (the agent downloads only those):
 | `install.yaml` | The Deploy/V2 manifest: the actions below. |
 | `resources.yaml` | Every resource of the snapshot, in the [export format](./export#the-file), in dependency order (roles, user groups and users first). |
 | `get-out.sh` / `get-out.ps1` | Run by `install`: fetches config files through the agent and saves the docker images into `docker-images.tar`. |
-| `get-in.sh` / `get-in.ps1` | Run by `GetIn-<os>`: uploads files and images to the target and imports `resources.yaml`. |
+| `get-in.sh` / `get-in.ps1` | Run by `GetIn`: uploads files and images to the target, points the server at Nexus and imports `resources.yaml`. |
 
 A file identical to the same file of an earlier snapshot is not uploaded again; the new release references the
 existing object.
@@ -91,10 +90,27 @@ docker images. They are only downloaded: the snapshot's `install` does not insta
 
 Config projects cannot be release dependencies; `get-out` fetches their files through the agent instead.
 
+### Server platform
+
+The snapshot's server platform is `serverPlatform`, else `TRANSFER_SERVER_PLATFORM`, else **`centralized`**.
+Discovery creates that platform, with the device type **`server`** (the agent that installs the GetApp server
+and runs get-in), at startup when they are missing.
+
+- A platform that does not exist on this server is **never a failure**: the snapshot has no server components
+  and targets no platform.
+- A **new** snapshot project is a **system update** of the platform (without a platform: `infra`). Publishing a
+  snapshot then pins it in the offering tree of the platform's device types, and its policy lets only the
+  platform master install it: the agent that downloads snapshots is the master `server` device of the platform.
+  An existing snapshot project keeps its type.
+- Releasing a system update version does **not** archive its older versions.
+- Creating a snapshot creates the config map **`server-transfer`** (when missing), linked to the `server` device
+  type: the group `transfer` with every [get-in setting](./snapshot-scripts#the-transfer-config-group), empty.
+  It travels with the snapshot; fill it on this server, and set what may not be stored here on the target agent.
+
 ### Server components
 
 The target server's own components travel with the snapshot and are installed before the import. For the
-platform `serverPlatform` (default `TRANSFER_SERVER_PLATFORM` on the upload service), the snapshot takes:
+server platform, the snapshot takes:
 
 1. the **latest released release of each system update project** of the platform, when it has one (the
    system update's own dependencies are the components);
@@ -105,11 +121,9 @@ Latest = highest semver, else the most recently released. The response's `server
 was used (`system-update` or `latest-releases`). Those releases:
 
 - are dependencies of the snapshot (downloaded with it, not installed by `install` / `GetOut`);
-- are installed by `GetIn-<os>`, one `Deploy/v2` task each, **before** the get-in script runs.
+- are installed by `GetIn`, one `Deploy/v2` task each, **before** the get-in script runs.
 
-Without a platform in the request or in `TRANSFER_SERVER_PLATFORM`, the snapshot is created without server
-components (as with `includeServerDependencies: false`). A platform that is given or configured but does not
-exist on this server is a `404`. Each server component must be a
+`includeServerDependencies: false` leaves them out. Each server component must be a
 Deploy/V2 release (it has its own `install.yaml`), or its GetIn task fails.
 
 ## install.yaml
@@ -127,13 +141,13 @@ ReleaseId: "67.getapp-server-snapshots@2026.11.29-t095822"
 Type: Deploy/V2
 Actions:
   install:
-    Description: "Runs GetOut-windows"
+    Description: "Runs GetOut"
     Tasks:
-      - Name: "GetOut-windows"
+      - Name: "GetOut"
         Type: Deploy/v2
-        Action: "GetOut-windows"
-  GetOut-linux:
-    Description: "linux: download the config files of the device config projects through this agent, and save the docker images of the dependency releases into docker-images.tar"
+        Action: "GetOut"
+  GetOut:
+    Description: "download the config files of the device config projects through this agent, and save the docker images of the dependency releases into docker-images.tar"
     Repeatable: true
     Tasks:
       - Name: "save docker images (linux)"
@@ -141,8 +155,23 @@ Actions:
         DeployType: Script
         ExeFile: get-out.sh
         ExecutionTimeoutMin: 360
-  GetIn-linux:
-    Description: "linux: install the 1 server component(s), then upload the release and config files to the target MinIO, push the docker images to the target registry, then import resources.yaml (166 resources + 23 roles / user groups / users)"
+        Rule:
+          conditions:
+            and:
+              - { field: device.os.name, operator: equals, value: "linux" }
+        OnRuleUnmet: Skip
+      - Name: "save docker images (windows)"
+        Type: Execute/v2
+        DeployType: Script
+        ExeFile: get-out.ps1
+        ExecutionTimeoutMin: 360
+        Rule:
+          conditions:
+            and:
+              - { field: device.os.name, operator: equals, value: "windows" }
+        OnRuleUnmet: Skip
+  GetIn:
+    Description: "install the 1 server component(s), then upload the release and config files to the target MinIO, push the docker images to the target registry, point the server at the Nexus registry, then import resources.yaml (166 resources + 23 Keycloak roles / user groups / users)"
     Repeatable: true
     Tasks:
       - Name: "install 1.test@5.0.0"
@@ -155,33 +184,36 @@ Actions:
         ExeFile: get-in.sh
         Arguments: "--config {ConfigPath.transfer}"
         ExecutionTimeoutMin: 360
-  GetIn-dry-run-linux:
-    Description: "linux: check the local files and images and report what the import would do on the target, writing nothing"
-    Repeatable: true
-    Tasks:
-      - Name: "get in, dry run (linux)"
+        Rule: { conditions: { and: [{ field: device.os.name, operator: equals, value: "linux" }] } }
+        OnRuleUnmet: Skip
+      - Name: "get in (windows)"
         Type: Execute/v2
         DeployType: Script
-        ExeFile: get-in.sh
-        Arguments: "--config {ConfigPath.transfer} --dry-run"
+        ExeFile: get-in.ps1
+        Arguments: "-Config {ConfigPath.transfer}"
         ExecutionTimeoutMin: 360
-  # GetOut-windows / GetIn-windows / GetIn-dry-run-windows: the same with the .ps1 scripts
-  # (-Config {ConfigPath.transfer}, -DryRun)
+        Rule: { conditions: { and: [{ field: device.os.name, operator: equals, value: "windows" }] } }
+        OnRuleUnmet: Skip
+  GetIn-dry-run:
+    # the same two script tasks with --dry-run / -DryRun; no server component installed
 ```
 
 Snapshots created before server components existed have no `# server components` header lines and no install
-task in `GetIn-<os>`; their dependency line reads `not installed (get-in reads ...)`.
+task in `GetIn`; their dependency line reads `not installed (get-in reads ...)`.
 
 | Action | Runs | Where |
 |---|---|---|
-| `install` | `GetOut-<targetOs>` | On the agent that downloads the snapshot (runs once, on install) |
-| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the images again (repeatable) |
-| `GetIn-linux` / `GetIn-windows` | `install` of each server component, then `get-in` | On the agent that can reach the target server (repeatable) |
-| `GetIn-dry-run-linux` / `GetIn-dry-run-windows` | `get-in` with `--dry-run` / `-DryRun`; no server component installed | Reports what the import would do, writing nothing |
+| `install` | `GetOut` | On the agent that downloads the snapshot (runs once, on install) |
+| `GetOut` | `get-out.sh` / `get-out.ps1` | Fetches the config files and saves the images again (repeatable) |
+| `GetIn` | `install` of each server component, then `get-in` | On the agent that can reach the target server (repeatable) |
+| `GetIn-dry-run` | `get-in` with `--dry-run` / `-DryRun`; no server component installed | Reports what the import would do, writing nothing |
 
 How the pieces work:
 
-- **`Type: Deploy/v2` with `Action`** runs another action of the same manifest (`install` → `GetOut-<os>`).
+- **`Rule` with `OnRuleUnmet: Skip`** limits a task to one OS (`device.os.name` equals `linux` / `windows`): the agent
+  skips it on the other OS instead of failing. That is how each action carries both scripts; it needs an agent that
+  supports `OnRuleUnmet` (otherwise use [per-OS actions](#per-os-actions)).
+- **`Type: Deploy/v2` with `Action`** runs another action of the same manifest (`install` → `GetOut`).
   With a `ReleaseId` it runs that action of **another release** the agent has downloaded — how GetIn installs
   the server components. The agent skips an `install` that already completed.
 - **`Type: Execute/v2`, `DeployType: Script`** runs a script of the release (`ExeFile`) from the release folder:
@@ -193,6 +225,28 @@ How the pieces work:
 - **`Repeatable: true`** lets GetOut and GetIn run again (after fixing a setting, or for another target).
 
 No resource document is embedded in `install.yaml`: get-in reads `resources.yaml`.
+
+### Per-OS actions
+
+Agents that don't support `OnRuleUnmet` fail a task whose rule is not met. For them, create the snapshot with
+`targetOs` (`linux` or `windows`, the OS of the agent that downloads it):
+
+```bash
+curl -X POST "$SERVER/api/v2/transfer/snapshot" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "targetOs": "windows", "publish": true }'
+```
+
+`install.yaml` then has one action per OS, without rules:
+
+| Action | Runs |
+|---|---|
+| `install` | `GetOut-<targetOs>` |
+| `GetOut-linux` / `GetOut-windows` | `get-out.sh` / `get-out.ps1` |
+| `GetIn-linux` / `GetIn-windows` | `install` of each server component, then `get-in.sh` / `get-in.ps1` |
+| `GetIn-dry-run-linux` / `GetIn-dry-run-windows` | get-in with `--dry-run` / `-DryRun` |
+
+Run the action of the agent's own OS. The [drive scripts](./snapshot-scripts#removable-drive-scripts) detect this layout and
+run the right one.
 
 ## Replace a snapshot script
 
@@ -211,9 +265,9 @@ scripts it used in `customScripts`.
 
 ## Settings (upload service)
 
-| Variable | Default | Meaning |Á
+| Variable | Default | Meaning |
 |---|---|---|
-| `TRANSFER_SERVER_PLATFORM` | — | Default `serverPlatform` |
+| `TRANSFER_SERVER_PLATFORM` | `centralized` | Default `serverPlatform` (discovery creates it with the `server` device type) |
 | `TRANSFER_SNAPSHOT_PROJECT` | `getapp-server-snapshots` | Default project of the snapshot releases |
 | `TRANSFER_SOURCE_NAME` | `BASE_PATH` | Server name written into the documents |
 | `TRANSFER_SCRIPTS_DIR` | `scripts/snapshot` | Where the default scripts are read from (a missing script fails the snapshot) |

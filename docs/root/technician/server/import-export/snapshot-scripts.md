@@ -7,16 +7,18 @@ sidebar_position: 5
 
 # Snapshot Scripts: get-out and get-in
 
-Every [server snapshot](./server-snapshot) carries four scripts, one pair per agent OS:
+Every [server snapshot](./server-snapshot) carries four scripts, one pair per agent OS. Each action has a task per OS,
+gated by a rule on the device OS with `OnRuleUnmet: Skip`; the agent runs the one for its own OS:
 
 | Script | Run by | Does |
 |---|---|---|
-| `get-out.sh` / `get-out.ps1` | `install` → `GetOut-<os>`, on the agent that downloads the snapshot | Fetches the config files through the agent and saves the docker images into `docker-images.tar` |
-| `get-in.sh` / `get-in.ps1` | `GetIn-<os>`, on the agent that can reach the target server | Uploads files and images to the target, then imports `resources.yaml` |
+| `get-out.sh` / `get-out.ps1` | `install` → `GetOut`, on the agent that downloads the snapshot | Fetches the config files through the agent and saves the docker images into `docker-images.tar` |
+| `get-in.sh` / `get-in.ps1` | `GetIn`, on the agent that installs the target server | Uploads files and images to the target, points the server at Nexus, then imports `resources.yaml` |
 
 The typical flow: an agent on the source network downloads the snapshot and its dependencies, and its
-`install` runs get-out. The agent's data disk is carried to the disconnected network, where `GetIn-<os>`
-installs the server components and runs get-in.
+`install` runs get-out. The agent's data directory is carried to the disconnected network, where `GetIn`
+installs the server components and runs get-in. The [removable drive scripts](#removable-drive-scripts) do
+both sides.
 
 ```mermaid
 sequenceDiagram
@@ -26,7 +28,7 @@ sequenceDiagram
   participant T as Target server
   S->>A: snapshot release + dependency releases (files, images pulled)
   Note over A: install → get-out<br/>config files via the agent API<br/>docker images → docker-images.tar
-  A-->>B: data disk carried over
+  A-->>B: data directory carried over (removable drive)
   Note over B: GetIn → install server components → get-in
   B->>T: files → MinIO (S3)
   B->>T: images → docker registry
@@ -80,18 +82,33 @@ A config file that does not arrive, a missing image or a missing docker makes it
      files from any device folder holding them with the same sha256.
 
    A file already on the target with the same size is skipped. Uploads are signed with AWS Signature V4.
-2. **Docker images.** Loads `docker-images.tar`, retags every image of the downloaded releases and of their
-   `images-list.txt` to `dockerRegistry` and pushes it. The source registry host is replaced:
-   `harbor.src:5000/team/app:1.0` becomes `<dockerRegistry>/team/app:1.0`, and `busybox:1.36` becomes
-   `<dockerRegistry>/busybox:1.36`. Without `dockerRegistry` images are not pushed and keep their names.
-3. **Import.** Posts `resources.yaml` — with the new image names — to
+2. **Docker images.** Loads `docker-images.tar`, **checks the `docker login`** to the registry, then retags
+   every image of the downloaded releases and of their `images-list.txt` to `dockerRegistry` and pushes it.
+   The source registry host is replaced: `harbor.src:5000/team/app:1.0` becomes
+   `<dockerRegistry>/team/app:1.0`, and `busybox:1.36` becomes `<dockerRegistry>/busybox:1.36`. Without
+   `dockerRegistry` images are not pushed and keep their names.
+
+   An image that cannot be pushed — the login failed, the image is not in docker, or the push failed — does
+   not stop get-in. It is reported, and passed to the import as missing (`missingImages`): the releases
+   using it are imported **in review** (`in_review` when published on the source), like a release with a
+   missing file. Run GetIn again once the registry works.
+3. **Nexus.** When `nexusRegistry` is set, points the GetApp server that `GetIn` just installed at the Nexus
+   registry: `helm upgrade <helmRelease> <chart> -n <helmNamespace> --reuse-values --set-string
+   repository=<nexusRegistry>/`. The chart is `helmChart`, else the deployed chart (`<name>-<version>.tgz`)
+   found among the downloaded releases.
+
+   :::note
+   **kubectl and helm must be installed** (and configured for the cluster) on the agent that installs the
+   server. Without them, or without the namespace or the chart, the step is reported and skipped.
+   :::
+4. **Import.** Posts `resources.yaml` — with the new image names — to
    `<targetUrl>/api/v2/import?failOnError=true`. The import binds the uploaded files by sha256, so releases
    and config revisions arrive with their files. It prints what did not import (`pending`, `files-not-here`,
    `failed`) and the counts.
 
-When an upload of a file or an image fails, nothing is imported.
+When an upload of a file fails, nothing is imported.
 
-`--dry-run` / `-DryRun` (the `GetIn-dry-run-<os>` actions) checks the local files and images and asks the target
+`--dry-run` / `-DryRun` (the `GetIn-dry-run` action) checks the local files and images and asks the target
 what the import would do (`?dryRun=true`). Nothing is uploaded, pushed or written.
 
 | Option (sh / ps1) | Default |
@@ -104,10 +121,16 @@ what the import would do (`?dryRun=true`). Nothing is uploaded, pushed or writte
 
 ## The `transfer` config group
 
-get-in reads its settings from the agent's configuration, not from environment variables. Add a
-[GetConfig](/docs/root/technician/agent/configurations/getconfig) group named **`transfer`** to the agent that
-runs `GetIn` (in its device config project, or in a config map linked to it). The manifest passes the
-group's file with `{ConfigPath.transfer}`, so no value appears in the manifest or the deploy log.
+get-in reads its settings from the agent's configuration, not from environment variables: the
+[GetConfig](/docs/root/technician/agent/configurations/getconfig) group **`transfer`** of the agent that runs
+`GetIn`. Creating a snapshot creates the config map **`server-transfer`** (when missing), linked to the device
+type `server` of the server platform, with every key below, empty; it travels with the snapshot.
+
+Fill it on the origin server. Values that may not be stored on the origin server (tokens, passwords) are set on
+the target-side agent as **local overrides** of the group:
+`PUT <agent>/api/v2/config/overrides/transfer/<key>` with `{"value": "..."}` — `2-install-get-in-agent --set` does
+it. The manifest passes the group's file with `{ConfigPath.transfer}`, so no value appears in the manifest or
+the deploy log.
 
 ```yaml
 # target server
@@ -129,6 +152,12 @@ dockerRegistry: registry.target.local:5000/getapp   # optional: without it, imag
 dockerUser: robot$getapp                            # optional: without it, no docker login
 dockerPassword: "..."
 
+# Nexus: the registry the installed GetApp server pulls its images from (needs kubectl and helm)
+nexusRegistry: nexus.target.local:8082/getapp       # optional: without it, the server is not changed
+helmRelease: getapp                                 # default getapp
+helmNamespace: getapp                               # default getapp
+helmChart: ""                                       # default: the deployed chart, found among the downloaded releases
+
 insecure: false                               # true: skip TLS certificate verification
 ```
 
@@ -140,7 +169,9 @@ insecure: false                               # true: skip TLS certificate verif
 | `minioUrl`, `minioAccessKey`, `minioSecretKey`, `minioBucket` | When the snapshot has files | The target's MinIO and the bucket its server uses |
 | `minioRegion` | No | S3 signature region (default `us-east-1`) |
 | `dockerRegistry` | No | Registry and path prefix the images are pushed to |
-| `dockerUser`, `dockerPassword` | No | `docker login` before pushing (the password goes through stdin) |
+| `dockerUser`, `dockerPassword` | No | `docker login` before pushing (the password goes through stdin). A failed login is reported, not fatal: no image is pushed and their releases are imported in review |
+| `nexusRegistry` | No | Registry the installed server pulls its images from (the chart's `repository`) |
+| `helmRelease`, `helmNamespace`, `helmChart` | No | The server's helm release (`getapp`), namespace (`getapp`) and chart (default: found among the downloaded releases) |
 | `insecure` | No | `true` to accept self-signed certificates |
 
 Mark `targetToken`, `clientSecret`, `minioSecretKey` and `dockerPassword` as **sensitive keys** of the group.
@@ -173,6 +204,8 @@ one of the snapshot's resources is not searched.
 - **Windows:** Windows PowerShell 5.1 or PowerShell 7, plus `docker` for images.
 - get-out needs docker whenever the snapshot holds images, and the agent's REST API whenever it holds device
   config files.
+- The agent that installs the server (`GetIn`): **kubectl and helm**, for the Nexus step.
+- An agent that supports `OnRuleUnmet: Skip`: the snapshot's tasks for the other OS are skipped through it.
 - On Windows, keep the agent's data path free of spaces: the agent splits a script's arguments on whitespace.
 
 ## Running by hand
@@ -193,10 +226,59 @@ cd {data_dir}/data/comps/<snapshot project>/<version>
 | Exit code | get-out | get-in |
 |---|---|---|
 | `0` | Done | Imported |
-| `1` | A config file or an image is missing (or docker is) | A file, an image or a resource failed |
+| `1` | A config file or an image is missing (or docker is) | A file upload or a resource failed |
 | `2` | Usage or docker error | Usage, configuration or connection error |
 
 The scripts can be replaced per server: see [Replace a snapshot script](./server-snapshot#replace-a-snapshot-script).
+
+## Removable drive scripts
+
+Two more scripts (bash and PowerShell, in `scripts/snapshot/drive/` of the upload service) carry a snapshot on a
+removable drive. The agent's data directory is on the drive (`<drive>/GetAppData`), so the target-side agent
+finds everything the source-side agent downloaded.
+
+### Origin network: 1-install-get-out-agent
+
+```bash
+sudo ./1-install-get-out-agent.sh --drive /media/usb --installer getapp_1.6.7_amd64.deb --server-url https://getapp.origin.local
+```
+
+```powershell
+.\1-install-get-out-agent.ps1 -Drive E:\ -Installer .\GetAppAgent-Services-1.6.7-x86_64.msi -ServerUrl https://getapp.origin.local
+```
+
+1. Installs or upgrades the agent with its data directory on the drive, as device type `server` of platform
+   `centralized` (`--device-type`, `--platform`), so the snapshot — a system update of that platform — is pushed
+   to it. The installer receives them as `GETAPP_DEVICE_TYPE_TOKEN` / `GETAPP_DEVICE_PLATFORM_TYPE_TOKEN`
+   (deb, rpm) or in `GETAPP_EXTRA_VARS` (MSI). Skipped when the same version already runs with that data directory.
+2. Copies the installer to `<drive>/getapp-installers/` and the 2-install-get-in-agent scripts to the drive.
+3. Waits for a snapshot release: follows one being downloaded, or starts the download of one pushed to the
+   agent. Shows the download percentage, dependencies included.
+4. Runs `GetOut` (`GetOut-<os>` for a snapshot created with `targetOs`): config files and `docker-images.tar`.
+5. Prints a **summary**: the snapshot's resources, every downloaded release, and the `transfer` settings get-in
+   will run with (secrets masked; empty keys are named, to be set on the target).
+
+### Target network: 2-install-get-in-agent
+
+```bash
+sudo /media/usb/2-install-get-in-agent.sh --set targetToken=... --set nexusRegistry=nexus.local:8082/getapp --ask
+```
+
+```powershell
+E:\2-install-get-in-agent.ps1 -Set 'targetToken=...','nexusRegistry=nexus.local:8082/getapp' -Ask
+```
+
+1. Installs or upgrades the agent from `<drive>/getapp-installers` with its data directory on the drive, as
+   device type `server` of platform `centralized` (`--device-type`, `--platform`). When the same version already
+   runs with it, goes straight to the snapshot.
+2. Sets `--set key=value` — and with `--ask` every empty key, secrets without echo — as local overrides of the
+   group `transfer`. Secrets set this way are removed from the drive after the run (`--keep-secrets` keeps them).
+3. Finds the latest snapshot release on the agent (`GET /api/v2/device/releases`) and runs `GetIn`
+   (`--dry-run`: `GetIn-dry-run`), showing the percentage until it ends.
+   For a snapshot created with `targetOs` it runs `GetIn-linux` (`.sh`) / `GetIn-windows` (`.ps1`) instead: the
+   script reads the release's actions (`GET /api/v2/deploy/{catalogId}/actions`).
+
+Linux needs `curl` and `python3`; both sides need root / an elevated PowerShell to install the agent.
 
 ---
 
