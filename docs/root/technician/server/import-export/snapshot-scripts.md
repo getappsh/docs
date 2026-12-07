@@ -60,7 +60,8 @@ exists.
 2. **Docker images.** The agent pulled the images of the dependency releases into docker, which a disk
    carried to another network does not hold. get-out saves every installation image of the downloaded
    releases, plus the images of their [`images-list.txt`](#extra-images-images-listtxt), into
-   `docker-images.tar` next to the scripts. Each image is saved once.
+   `docker-images.tar` next to the scripts. Each image is saved once. Before pulling the `images-list.txt`
+   images, it logs in to the origin registries of [`sourceRegistries`](#origin-registries-sourceregistries).
 
 A config file that does not arrive, a missing image or a missing docker makes it exit 1.
 
@@ -69,6 +70,7 @@ A config file that does not arrive, a missing image or a missing docker makes it
 | `--agent-url` / `-AgentUrl` | `http://localhost:2220` (the agent's `GATEWAY_PORT`) |
 | `--config-timeout` / `-ConfigTimeout` | `1800` seconds |
 | `--images-list` / `-ImagesList` | `images-list.txt` |
+| `--config` / `-Config` | the agent's GetConfig group `transfer` file (only `sourceRegistries` is read) |
 | `--resources`, `--comps`, `--out` / `-Resources`, `-Comps`, `-Out` | `resources.yaml`, two folders up, `docker-images.tar` |
 
 ## get-in
@@ -83,10 +85,10 @@ A config file that does not arrive, a missing image or a missing docker makes it
 
    A file already on the target with the same size is skipped. Uploads are signed with AWS Signature V4.
 2. **Docker images.** Loads `docker-images.tar`, **checks the `docker login`** to the registry, then retags
-   every image of the downloaded releases and of their `images-list.txt` to `dockerRegistry` and pushes it.
+   every image of the downloaded releases and of their `images-list.txt` to `targetDockerRegistry` and pushes it.
    The source registry host is replaced: `harbor.src:5000/team/app:1.0` becomes
-   `<dockerRegistry>/team/app:1.0`, and `busybox:1.36` becomes `<dockerRegistry>/busybox:1.36`. Without
-   `dockerRegistry` images are not pushed and keep their names.
+   `<targetDockerRegistry>/team/app:1.0`, and `busybox:1.36` becomes `<targetDockerRegistry>/busybox:1.36`. Without
+   `targetDockerRegistry` images are not pushed and keep their names.
 
    An image that cannot be pushed — the login failed, the image is not in docker, or the push failed — does
    not stop get-in. It is reported and marked `missing: true` on its image entry in `resources.yaml`: the
@@ -147,10 +149,14 @@ minioSecretKey: "..."
 minioBucket: getapp                           # the target server's BUCKET_NAME
 minioRegion: us-east-1                        # optional
 
-# target docker registry: where the images are pushed
-dockerRegistry: registry.target.local:5000/getapp   # optional: without it, images are not pushed
-dockerUser: robot$getapp                            # optional: without it, no docker login
-dockerPassword: "..."
+# target docker registry: where get-in pushes the images (the former names dockerRegistry /
+# dockerUser / dockerPassword are still read)
+targetDockerRegistry: registry.target.local:5000/getapp   # optional: without it, images are not pushed
+targetDockerUser: robot$getapp                            # optional: without it, no docker login
+targetDockerPassword: "..."
+
+# origin registries: get-out logs in to each before pulling the images of images-list.txt
+sourceRegistries: '[{"registry":"harbor.src.local:5000","username":"robot$puller","password":"..."}]'
 
 # Nexus: the registry the installed GetApp server pulls its images from (needs kubectl and helm)
 nexusRegistry: nexus.target.local:8082/getapp       # optional: without it, the server is not changed
@@ -168,14 +174,44 @@ insecure: false                               # true: skip TLS certificate verif
 | `tokenUrl`, `clientId`, `clientSecret` | Instead of `targetToken` | A client of the identity provider with a service account and the import roles; get-in gets a fresh token on each run |
 | `minioUrl`, `minioAccessKey`, `minioSecretKey`, `minioBucket` | When the snapshot has files | The target's MinIO and the bucket its server uses |
 | `minioRegion` | No | S3 signature region (default `us-east-1`) |
-| `dockerRegistry` | No | Registry and path prefix the images are pushed to |
-| `dockerUser`, `dockerPassword` | No | `docker login` before pushing (the password goes through stdin). A failed login is reported, not fatal: no image is pushed and their releases are imported in review |
+| `targetDockerRegistry` | No | Target registry and path prefix get-in pushes the images to |
+| `targetDockerUser`, `targetDockerPassword` | No | `docker login` to the target registry before pushing (the password goes through stdin). A failed login is reported, not fatal: no image is pushed and their releases are imported in review |
+| `sourceRegistries` | No | **get-out**, on the origin network: the registries to log in to before pulling the images of `images-list.txt`. See [Origin registries](#origin-registries-sourceregistries) |
 | `nexusRegistry` | No | Registry the installed server pulls its images from (the chart's `repository`) |
 | `helmRelease`, `helmNamespace`, `helmChart` | No | The server's helm release (`getapp`), namespace (`getapp`) and chart (default: found among the downloaded releases) |
 | `insecure` | No | `true` to accept self-signed certificates |
 
-Mark `targetToken`, `clientSecret`, `minioSecretKey` and `dockerPassword` as **sensitive keys** of the group.
+Mark `targetToken`, `clientSecret`, `minioSecretKey`, `targetDockerPassword` and `sourceRegistries` as **sensitive keys** of the group.
 Secrets are never printed.
+
+### Origin registries (`sourceRegistries`)
+
+`get-out` runs on the origin network. Before it pulls the images listed in the releases' `images-list.txt`,
+it logs in to every registry in `sourceRegistries`. The value is a **JSON array** stored as a single string
+(the group is flat `key: value`), one object per registry:
+
+| Field | Meaning |
+|---|---|
+| `registry` | Registry host, with its port (`harbor.src.local:5000`). A path after the host is ignored: `docker login` takes the host |
+| `username` | User to log in with. An entry without it is reported and skipped |
+| `password` | Its password or token, passed to `docker login --password-stdin` |
+
+```yaml
+sourceRegistries: '[{"registry":"harbor.src.local:5000","username":"robot$puller","password":"..."},{"registry":"ghcr.io","username":"bot","password":"ghp_..."}]'
+```
+
+Write it as a single-quoted YAML string, as above. In the config map UI, paste the JSON as the value. Default: `[]`,
+no login.
+
+- `get-out` reads it from the agent's GetConfig group `transfer` (the agent gives the file's path,
+  `GET /api/v2/config/group/transfer/path`), or from `--config FILE` / `-Config FILE`. An agent without the group
+  logs in to nothing.
+- A failed login is reported (`[--] docker login <registry> failed`) and never stops `get-out`. The pulls from
+  that registry fail instead, and a listed image that is not in docker afterwards is reported as missing.
+- Passwords are never printed. Mark the key **sensitive**: it is then masked in the UI and not carried to the
+  target, which does not need it.
+- The release images themselves are pulled by the agent, with its own registry settings. `sourceRegistries`
+  covers only the images of `images-list.txt`.
 
 ## Extra images: `images-list.txt`
 
