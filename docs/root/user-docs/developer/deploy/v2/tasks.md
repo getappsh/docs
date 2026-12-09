@@ -48,7 +48,7 @@ Actions:                      # required — named actions, each with its own ta
 | `ReleaseId` | ✅ | The release this manifest installs. **Must equal** the catalog id of the release being deployed (guards against a stale/mismatched `install.yaml`). The all-caps `ReleaseID` spelling is also accepted. |
 | `Type` | ✅ | The manifest kind. Must be the literal `Deploy/V2`. |
 | `MinAgentVersion` | ❌ | A semver string. If the running agent is older, the deploy fails before any task runs. Omit to skip. |
-| `Actions` | ✅ | A map of action name → `{ Tasks, Repeatable?, Description? }`. Must contain at least one action. See [Lifecycle Actions](./deploy-v2-lifecycle-actions). |
+| `Actions` | ✅ | A map of action name → `{ Tasks, Repeatable?, Delay?, Rule?, OnRuleUnmet?, Triggers?, Description? }`. Must contain at least one action. See [Lifecycle Actions](./deploy-v2-lifecycle-actions) and [Triggers](./deploy-v2-triggers). |
 | `Tasks` | — | **Deprecated** legacy form: a top-level task list, used as the `install` action. Not allowed together with `Actions`. |
 
 :::note Field-name casing
@@ -219,7 +219,7 @@ References into the [run state](#run-state-sources) are checked before any task 
 - `{Action.<action>…}` / `$.action.<action>…` names an action of this manifest, and `…task.<name>` a
   named task in it.
 - The word after `Previous` / `Action.<action>` is a slot field: `task`, `param`, `caller`, `recorded`,
-  `startedAt`, `finishedAt`.
+  `startedAt`, `finishedAt`, `trigger`.
 - The field after a task name is `status`, `code`, `output`, `error`, or `truncated`.
 - `{Previous…}` / `{Action…}` may not read a task with `KeepOutput: false` (it is never stored).
 - `Mask` paths start with `output`.
@@ -280,7 +280,7 @@ Tasks:
   operators (`exists`, `not-exists`, `null-or-undefined`, …) read a missing field as `null`, so
   `{ field: $.param.preRelease, operator: exists, value: true }` is simply unmet when no such param was passed.
 - The rule also sees the run state — `$.task`, `$.param`, `$.caller`, `$.recorded`, `$.previous`,
-  `$.action`, `$.const`, `$.installed` (see [Run-state sources](#run-state-sources)) — and the synced config groups under
+  `$.action`, `$.const`, `$.trigger`, `$.installed` (see [Run-state sources](#run-state-sources)) — and the synced config groups under
   `$.config`, so `Rule` + `OnRuleUnmet: Skip` is the way to make a step depend on an earlier task's result.
 - `FleetDeploy` ignores `OnRuleUnmet` — its `Rule` selects the target devices.
 
@@ -332,10 +332,11 @@ through its slot, with the slot's own shape.
 | `{Caller.origin.release}` / `{Caller.origin.name}` | `$.caller.origin.*` | The action that started the calling chain; `null` for a direct start |
 | `{Caller.chain}` | `$.caller.chain` | Names of every calling action, origin first, immediate caller last; empty for a direct start |
 | `{Recorded.<key>}` | `$.recorded.<key>` | Engine-captured values of this run (none yet) |
+| `{Trigger.<field>}` | `$.trigger.*` | What started this run: `id`, `kind`, `event`, `firedAt`, `payload` — values in [Triggers](./deploy-v2-triggers#what-the-run-sees); `null` for a nested start |
 | `{Previous.<slot field>…}` | `$.previous.…` | This action's previous run, e.g. `{Previous.task.probe.output}`, `{Previous.param.mode}`, `{Previous.finishedAt}` |
 | `{Action.<action>.<slot field>…}` | `$.action.<action>.…` | Another action's latest finished run (same release), e.g. `{Action.poll-status.task.x.code}` |
-| `{Const.<key>}` | `$.const.<key>` | The release's `const` values, kept on its `install` row: `preRelease` — the release the last `install` replaced |
-| `{Installed.version}` | `$.installed.version` | The highest **installed** version of this release's project on the device when the run started (the same value policies see); empty when none. During an `install` it is the version being upgraded from. |
+| `{Const.<key>}` | `$.const.<key>` | The release's `const` values, kept on its `install` row: `preRelease` — the highest other release of the project that was installed when the last `install` started (the release it replaced), as a catalog id |
+| `{Installed.projects.<project>}` | `$.installed.projects.<project>` | Every **installed** version of a project when the run started, as a JSON array (e.g. `["1.2.0"]`); unresolved when none is installed, so a `\|` fallback applies. A release counts only while its component is `Installed`, never during its own `install` / `uninstall` / `revert`. A project name with a `.` can't be written as a path; in a rule, `$.installed.version` takes `{ projectName, version }`, the same field policies use. |
 
 - **`output`** is the captured text parsed as JSON when it is a JSON object/array/number/bool, else the
   text. `{Task.probe.output}` is the whole value (an object as compact JSON); `{Task.probe.output.port}`

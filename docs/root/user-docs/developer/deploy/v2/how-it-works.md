@@ -152,6 +152,11 @@ are only known at run time flow between tasks, runs, and actions:
 - **A resume** keeps `current`, so the tasks that already finished keep their stored results.
 - **The run's end** (done or failed) only stamps `finishedAt`; nothing moves until the next start.
   A paused, cancelled, or crashed run also stays in `current` until the next fresh start.
+- **An uninstall** of the release clears every action's state — `current`, `previous`, `pending` and
+  `const`, the uninstalling action's own included — so a reinstall starts clean (`{Previous…}` and
+  `{Action…}` see nothing from before). Each action's status row and its reported `messageLog` copy are
+  kept. A once action that a later `uninstall` / `revert` finished after (e.g. `install`) also starts
+  fresh instead of resuming its old run.
 
 Tasks and rules read the state through the [run-state sources](./deploy-v2-tasks#run-state-sources).
 
