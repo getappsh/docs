@@ -23,7 +23,7 @@ flowchart LR
     S[POST /api/v2/server-snapshot] --> R[snapshot release<br/>install.yaml + resources.yaml + scripts]
   end
   F -->|any transport| I[POST /api/v2/import]
-  R -->|agent downloads,<br/>get-out| D[(agent disk:<br/>files, images tar)]
+  R -->|agent downloads,<br/>get-out| D[(agent disk:<br/>files, local image registry)]
   D -->|carried to the target network,<br/>get-in| I
   subgraph Target server
     I

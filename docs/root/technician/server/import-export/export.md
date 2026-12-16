@@ -16,8 +16,8 @@ An export downloads resource documents as one YAML file (`resources.yaml` format
 |---|---|
 | `POST /api/v2/export` | The documents of the given keys, of every resource of the given kinds, or of everything, **with everything they depend on**, in import order |
 | `GET /api/v2/export/{kind}/{id}` | Exports exactly one resource document, by its key, with its `dependsOn` (e.g. `GET /api/v2/export/User/dana`) |
-| `GET /api/v2/resources` | Lists the resources available on the server, without their content. Each entry has the resource's key (to pass to the export endpoint), the time it last changed, and `dependsOn`, the keys of the resources it depends on. Filter by kind with `?kinds=Release,Rule`, or by change time with `?from=` / `?until=` (ISO-8601) |
-| `GET /api/v2/export/{kind}` | Lists the resocues of one kind |
+| `GET /api/v2/resources` | Lists the resources available on the server, without their content. Each entry has its `key` (`<kind>/<id>`, what the export endpoints take), `kind`, `id`, the time it last changed, and `dependsOn`, the keys of the resources it depends on. Filter by kind with `?kinds=Release,Rule`, or by change time with `?from=` / `?until=` (ISO-8601) |
+| `GET /api/v2/resources/{kind}` | The same list, for one kind (e.g. `GET /api/v2/resources/Release`) |
 
 Responses are YAML by default; add `?format=json` (or `Accept: application/json`) for JSON. The two list
 endpoints always answer JSON.
@@ -31,13 +31,20 @@ curl -X POST "$GETAPP/api/v2/export" \
   -o export.yaml
 ```
 
+Resources can also be given as `{ "kind", "id" }` objects, in `resources`. Both arrays can be sent together:
+
+```json
+{ "keys": ["User/dana"], "resources": [{ "kind": "Role", "id": "manage-discovery" }] }
+```
+
 | Body field | Meaning |
 |---|---|
-| `keys` | Resources to export, as `<kind>/<id>`. The project id may be left out: `Release/getapp-agent@1.5.0` finds `Release/46.getapp-agent@1.5.0`. When set, `kinds` is ignored. |
+| `keys` | Resources to export, as `<kind>/<id>`. The project id may be left out: `Release/getapp-agent@1.5.0` finds `Release/46.getapp-agent@1.5.0`. With `keys` or `resources`, `kinds` is ignored. |
+| `resources` | Resources to export, as `{ "kind": ..., "id": ... }` objects. Exported together with `keys`. |
 | `kinds` | Every resource of these kinds (`Role`, `UserGroup`, `User`, `Project`, `Release`, ...). |
 | `source` | Name written into every document (default: `TRANSFER_SOURCE_NAME`, else this server's `BASE_PATH`). |
 
-With no `keys` and no `kinds`, everything is exported.
+With no `keys`, no `resources` and no `kinds`, everything is exported.
 
 **All or nothing for keys.** When a requested key does not exist, the answer is `404` with the missing keys,
 and no file:

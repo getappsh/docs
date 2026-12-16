@@ -76,10 +76,23 @@ sequenceDiagram
 - **Duplicates.** A resource listed more than once (also `Project/a` and `Project/46.a`) is imported once
   when the copies are identical. Copies that differ make the request a `400`
   (`Listed more than once with different content: ...`).
+  A project listed both with its id and without it (`Project/69.my-proj` and `Project/my-proj`) is the same
+  project: only the document with the id is imported, and the other is ignored, even when their content differs.
 - **Kinds.** An unknown kind is a `400`.
 - **Config revisions.** A `ConfigRevision` key ends with its semVer; a different `data.semVer` is a `400`.
 - **Roles.** The caller needs the import roles of **every** kind in the file (and `manage-config-map` to
   import the device types of a config map). A missing role is a `403` and nothing is imported.
+- **Projects.** A file with more than one document first checks every `Project` (a dry run). A project that
+  cannot be created as exported makes the request a `409` and **nothing is imported**. The usual cause: its id
+  (`Project/69.my-proj`) is taken here by another project, or the project exists here with another id. Its
+  releases and config revisions carry that id, so the rest could not be imported anyway:
+
+  ```json
+  { "statusCode": 409, "message": "Nothing imported: Project/69.my-proj: project id 69 is already taken by 'other'", "results": [ ... ] }
+  ```
+
+  A new project is created **with the id in its key** (`69`), also when that id belonged to a project deleted
+  here before. With `dryRun=true`, the same problem is reported as a `failed` result instead.
 
 ### 2. Order
 
@@ -183,6 +196,18 @@ data:
     - name: api
       imageUrl: registry.local/team/api:1.0.0
       missing: true
+```
+
+The release `metadata` is stored as sent. When get-in pushes a release's images under new names, it writes their
+source and target names into that release's `metadata.imagesDict` (see
+[get-in](./snapshot-scripts#get-in)):
+
+```yaml
+key: Release/46.dockers@1.0.0
+data:
+  metadata:
+    imagesDict:
+      "harbor.src:5000/team/api:1.0.0": "registry.local/team/api:1.0.0"
 ```
 
 ## Import history: what was imported, what is missing

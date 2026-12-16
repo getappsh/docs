@@ -14,9 +14,9 @@ disconnected network — and import everything there.
 
 ```mermaid
 flowchart LR
-  A[POST /api/v2/server-snapshot] --> B["release getapp-server-snapshots@#lt;time#gt;<br/>install.yaml · resources.yaml · scripts"]
+  A[POST /api/v2/server-snapshot] --> B["release getapp-server-snapshots@#lt;time#gt;<br/>install.yaml · resources.yaml · scripts · registry-compose.yaml"]
   B -->|dependencies| C[released releases of the snapshot<br/>+ server components]
-  B --> D[agent downloads it<br/>install = GetOut: config files + docker-images.tar]
+  B --> D[agent downloads it<br/>install = GetOut: config files + images into the local registry]
   D -->|disk carried over| E[agent on the target network<br/>GetIn: install server components, upload files, push images, import]
 ```
 
@@ -37,6 +37,7 @@ curl -X POST "$GETAPP/api/v2/server-snapshot" \
 | `includeAllConfigRevisions` | `false` | Every revision of each config project (archived and draft too). |
 | `includeServerDependencies` | `true` | Include the [server components](#server-components). |
 | `serverPlatform` | `TRANSFER_SERVER_PLATFORM`, else `centralized` | [Server platform](#server-platform): the platform whose components are included, and that a new snapshot project targets. |
+| `noServerPlatform` | `false` | No server platform at all: `serverPlatform` and `TRANSFER_SERVER_PLATFORM` are ignored. No server components, a new snapshot project is an `infra` project targeting no platform, and no `server-transfer` config map is set up. In the UI: **No platform**. |
 | `project` | `TRANSFER_SNAPSHOT_PROJECT`, else `getapp-server-snapshots` | Project holding the snapshot releases (created when missing, as a system update of the server platform). |
 | `version` | current UTC time, e.g. `2026.11.29-t095822` | Release version. An existing version is a `409`. |
 | `name` | `<project>-<version>` | Release name. |
@@ -76,11 +77,16 @@ Every artifact is an **installation file** (the agent downloads only those):
 |---|---|
 | `install.yaml` | The Deploy/V2 manifest: the actions below. |
 | `resources.yaml` | Every resource of the snapshot, in the [export format](./export#the-file), in dependency order (roles, user groups and users first). |
-| `get-out.sh` / `get-out.ps1` | Run by `install`: fetches config files through the agent and saves the docker images into `docker-images.tar`. |
+| `get-out.sh` / `get-out.ps1` | Run by `install`: fetches config files through the agent and copies the docker images into the agent's [local registry](./snapshot-scripts#the-local-registry-registry2). |
 | `get-in.sh` / `get-in.ps1` | Run by `GetIn`: uploads files and images to the target, points the server at Nexus and imports `resources.yaml`. |
+| `registry-compose.yaml` | The agent's local registry (`registry:2`), which the scripts start and remove. Its image: `registry:<TRANSFER_LOCAL_REGISTRY_TAG, default 2>` from the server's `DOCKER_REGISTRY_URL`, else Docker Hub. |
+| `images-list.txt` | Only when some exist: the docker images of the snapshot's releases with `isInstallationFile: false`, which the agent does not pull with their release. The scripts copy them too. See [The snapshot's own images-list.txt](./snapshot-scripts#the-snapshots-own-images-listtxt-images-that-are-not-installation-files). |
 
 A file identical to the same file of an earlier snapshot is not uploaded again; the new release references the
-existing object.
+existing object. `registry-compose.yaml` is reused across snapshot projects too.
+
+Artifacts marked `isInstallationFile: false` are exported like any other into `resources.yaml`, with the flag.
+The agent does not download them; for docker images, the snapshot's `images-list.txt` makes them travel anyway.
 
 ### Dependencies
 
@@ -147,10 +153,10 @@ Actions:
         Type: Deploy/v2
         Action: "GetOut"
   GetOut:
-    Description: "download the config files of the device config projects through this agent, and save the docker images of the dependency releases into docker-images.tar"
+    Description: "download the config files of the device config projects through this agent, and copy the docker images of the dependency releases into the agent's local registry (registry:2, in its data folder)"
     Repeatable: true
     Tasks:
-      - Name: "save docker images (linux)"
+      - Name: "copy docker images to the local registry (linux)"
         Type: Execute/v2
         DeployType: Script
         ExeFile: get-out.sh
@@ -160,7 +166,7 @@ Actions:
             and:
               - { field: device.os.name, operator: equals, value: "linux" }
         OnRuleUnmet: Skip
-      - Name: "save docker images (windows)"
+      - Name: "copy docker images to the local registry (windows)"
         Type: Execute/v2
         DeployType: Script
         ExeFile: get-out.ps1

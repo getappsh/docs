@@ -12,7 +12,7 @@ gated by a rule on the device OS with `OnRuleUnmet: Skip`; the agent runs the on
 
 | Script | Run by | Does |
 |---|---|---|
-| `get-out.sh` / `get-out.ps1` | `install` → `GetOut`, on the agent that downloads the snapshot | Fetches the config files through the agent and saves the docker images into `docker-images.tar` |
+| `get-out.sh` / `get-out.ps1` | `install` → `GetOut`, on the agent that downloads the snapshot | Fetches the config files through the agent and copies the docker images into the agent's [local registry](#the-local-registry-registry2) |
 | `get-in.sh` / `get-in.ps1` | `GetIn`, on the agent that installs the target server | Uploads files and images to the target, points the server at Nexus, then imports `resources.yaml` |
 
 The typical flow: an agent on the source network downloads the snapshot and its dependencies, and its
@@ -27,11 +27,11 @@ sequenceDiagram
   participant B as Agent (target side)
   participant T as Target server
   S->>A: snapshot release + dependency releases (files, images pulled)
-  Note over A: install → get-out<br/>config files via the agent API<br/>docker images → docker-images.tar
-  A-->>B: data directory carried over (removable drive)
+  Note over A: install → get-out<br/>config files via the agent API<br/>docker images → local registry (registry:2)
+  A-->>B: data directory carried over (removable drive), registry storage included
   Note over B: GetIn → install server components → get-in
   B->>T: files → MinIO (S3)
-  B->>T: images → docker registry
+  B->>T: images: local registry → docker registry
   B->>T: resources.yaml → POST /api/v2/import
 ```
 
@@ -41,9 +41,12 @@ Under `{data_dir}/data/comps/`:
 
 | What | Folder |
 |---|---|
-| The snapshot: scripts, `resources.yaml`, `docker-images.tar` (made by get-out) | `<snapshot project>/<version>/` |
+| The snapshot: scripts, `resources.yaml`, `registry-compose.yaml`, and its own `images-list.txt` when it has one | `<snapshot project>/<version>/` |
 | Files of a release the snapshot depends on (with its `images-list.txt`, if it has one) | `<project>/<version>/` |
 | Files of a device config revision (with the config map files that apply to the device) | `config_<deviceId>/<version>/[<group>/]` |
+
+The docker images are next to `comps`, in the [local registry](#the-local-registry-registry2)'s storage:
+`{data_dir}/data/registry/data/`, with the registry's own image in `{data_dir}/data/registry/registry-image.tar`.
 
 The scripts run from the snapshot folder; `comps` is two folders up. They learn which releases and files the
 snapshot holds from `resources.yaml`, and use those the agent actually has: a release counts when its folder
@@ -58,12 +61,15 @@ exists.
    Config map files arrive with the configs of the devices they apply to. Archived revisions cannot be
    fetched: their import reports `files-not-here` unless the target already has the files.
 2. **Docker images.** The agent pulled the images of the dependency releases into docker, which a disk
-   carried to another network does not hold. get-out saves every installation image of the downloaded
-   releases, plus the images of their [`images-list.txt`](#extra-images-images-listtxt), into
-   `docker-images.tar` next to the scripts. Each image is saved once. Before pulling the `images-list.txt`
-   images, it logs in to the origin registries of [`sourceRegistries`](#origin-registries-sourceregistries).
+   carried to another network does not hold. get-out starts the [local registry](#the-local-registry-registry2)
+   and copies into it every installation image of the downloaded releases, plus the images of every
+   [`images-list.txt`](#extra-images-images-listtxt): those of the releases, and the snapshot's own list (the
+   images of its releases that are not installation files). Each image is copied once. Before copying, it logs
+   in to the origin registries of [`sourceRegistries`](#origin-registries-sourceregistries). It saves the
+   registry's own image into `registry-image.tar` (once), then removes the registry container.
 
-A config file that does not arrive, a missing image or a missing docker makes it exit 1.
+A config file that does not arrive, an image that cannot be copied, a registry that does not start, or a missing
+docker makes it exit 1.
 
 | Option (sh / ps1) | Default |
 |---|---|
@@ -71,7 +77,8 @@ A config file that does not arrive, a missing image or a missing docker makes it
 | `--config-timeout` / `-ConfigTimeout` | `1800` seconds |
 | `--images-list` / `-ImagesList` | `images-list.txt` |
 | `--config` / `-Config` | the agent's GetConfig group `transfer` file (only `sourceRegistries` is read) |
-| `--resources`, `--comps`, `--out` / `-Resources`, `-Comps`, `-Out` | `resources.yaml`, two folders up, `docker-images.tar` |
+| `--resources`, `--comps` / `-Resources`, `-Comps` | `resources.yaml`, two folders up |
+| `--registry-dir`, `--registry-port`, `--registry-compose` / `-RegistryDir`, `-RegistryPort`, `-RegistryCompose` | see [The local registry](#the-local-registry-registry2) |
 
 ## get-in
 
@@ -84,14 +91,29 @@ A config file that does not arrive, a missing image or a missing docker makes it
      files from any device folder holding them with the same sha256.
 
    A file already on the target with the same size is skipped. Uploads are signed with AWS Signature V4.
-2. **Docker images.** Loads `docker-images.tar`, **checks the `docker login`** to the registry, then retags
-   every image of the downloaded releases and of their `images-list.txt` to `targetDockerRegistry` and pushes it.
-   The source registry host is replaced: `harbor.src:5000/team/app:1.0` becomes
+2. **Docker images.** **Checks the `docker login`** to the target registry, starts the
+   [local registry](#the-local-registry-registry2) on the storage get-out filled, and copies from it to
+   `targetDockerRegistry` every image of the downloaded releases and of every `images-list.txt` (the releases'
+   and the snapshot's own). The source registry host is replaced: `harbor.src:5000/team/app:1.0` becomes
    `<targetDockerRegistry>/team/app:1.0`, and `busybox:1.36` becomes `<targetDockerRegistry>/busybox:1.36`. Without
-   `targetDockerRegistry` images are not pushed and keep their names.
+   `targetDockerRegistry` images are not pushed and keep their names. When the copies are done, it removes the
+   registry container.
 
-   An image that cannot be pushed — the login failed, the image is not in docker, or the push failed — does
-   not stop get-in. It is reported and marked `missing: true` on its image entry in `resources.yaml`: the
+   Every Release in the `resources.yaml` it sends gets **`metadata.imagesDict`**: that release's own images that
+   get-in pushed under a new name, source name → target name. An `imagesDict` that came from the source (about an
+   earlier transfer) is replaced; a release with no renamed image gets none. The import stores the metadata as sent:
+
+   ```yaml
+   key: Release/46.app@1.0.0
+   data:
+     metadata:
+       imagesDict:
+         "harbor.src:5000/team/app:1.0": "registry.target.local:5000/getapp/team/app:1.0"
+         "busybox:1.36": "registry.target.local:5000/getapp/busybox:1.36"
+   ```
+
+   An image that cannot be pushed — the login failed, the image is not in the local registry, the registry does
+   not start, or the copy failed — does not stop get-in. It is reported and marked `missing: true` on its image entry in `resources.yaml`: the
    releases using it are imported **in review** (`in_review` when published on the source), like a release with a
    missing file. Run GetIn again once the registry works.
 3. **Nexus.** When `nexusRegistry` is set, points the GetApp server that `GetIn` just installed at the Nexus
@@ -103,7 +125,7 @@ A config file that does not arrive, a missing image or a missing docker makes it
    **kubectl and helm must be installed** (and configured for the cluster) on the agent that installs the
    server. Without them, or without the namespace or the chart, the step is reported and skipped.
    :::
-4. **Import.** Posts `resources.yaml` — with the new image names — to
+4. **Import.** Posts `resources.yaml` — with the new image names and each release's `imagesDict` — to
    `<targetUrl>/api/v2/import?failOnError=true`. The import binds the uploaded files by sha256, so releases
    and config revisions arrive with their files. It prints what did not import (`pending`, `files-not-here`,
    `failed`) and the counts.
@@ -111,15 +133,69 @@ A config file that does not arrive, a missing image or a missing docker makes it
 When an upload of a file fails, nothing is imported.
 
 `--dry-run` / `-DryRun` (the `GetIn-dry-run` action) checks the local files and images and asks the target
-what the import would do (`?dryRun=true`). Nothing is uploaded, pushed or written.
+what the import would do (`?dryRun=true`). Nothing is uploaded, pushed or written. The images are checked in the
+local registry's storage folder; the registry is not started.
 
 | Option (sh / ps1) | Default |
 |---|---|
 | `--config` / `-Config` | required: the `transfer` group file (`{ConfigPath.transfer}`) |
 | `--dry-run` / `-DryRun` | off |
-| `--images-tar` / `-ImagesTar` | `docker-images.tar` next to the script |
 | `--images-list` / `-ImagesList` | `images-list.txt` |
 | `--resources`, `--comps` / `-Resources`, `-Comps` | `resources.yaml`, two folders up |
+| `--registry-dir`, `--registry-port`, `--registry-compose` / `-RegistryDir`, `-RegistryPort`, `-RegistryCompose` | see [The local registry](#the-local-registry-registry2) |
+
+## The local registry (registry:2)
+
+The scripts keep the docker images in a local registry on the agent instead of a tar file: a `registry:2`
+container named `getapp-local-registry`, listening on **`127.0.0.1:7000` only**, whose storage is a folder of the
+agent's data directory, `{data_dir}/data/registry/data/`. The registry stores every layer once, so an image used
+by several snapshots, or a layer shared by several images, takes the space once, and copying a snapshot again
+moves only what changed. The storage folder travels with the data directory.
+
+```mermaid
+flowchart LR
+  SRC[(source registries)] -->|get-out: skopeo copy<br/>or docker pull / push| LR[(local registry<br/>data/registry/data)]
+  LR -->|data directory carried over| LR2[(local registry<br/>on the target-side agent)]
+  LR2 -->|get-in: skopeo copy<br/>or docker pull / push| TGT[(targetDockerRegistry)]
+```
+
+- **Starting it.** The snapshot carries **`registry-compose.yaml`**. The scripts start the registry with
+  `docker compose -p getapp-local-registry -f registry-compose.yaml up -d`, and without compose with `docker run`
+  and the same settings. A registry that is already running is used on its own port, and a stopped one is started.
+- **Removing it.** When the copies are done, the script removes the container, also when it exits early (bash). The
+  images stay in the storage folder, and the next run starts a new container on it. The container has no restart
+  policy.
+- **Copying.** With **`skopeo`** installed, each image goes straight from registry to registry. Only the layers
+  the destination lacks move, and nothing passes through docker. get-out asks for the **linux** image of a
+  multi-platform image, for the agent's CPU; set `GETAPP_IMAGE_ARCH` (for example `amd64`) for a server with
+  another CPU. When skopeo cannot reach the source registry, get-out copies the image the agent already pulled into
+  docker. Without skopeo, or when the skopeo copy fails, the scripts use `docker pull` / `tag` / `push` and
+  remove the temporary tags afterwards.
+- **Names.** An image is stored without its registry host: `harbor.src:5000/team/app:1.0` is `team/app:1.0` in
+  the local registry and `<targetDockerRegistry>/team/app:1.0` on the target.
+- **The registry image.** `registry-compose.yaml` names `registry:<tag>` from the source server's registry (the
+  first `DOCKER_REGISTRY_URL` of the upload service), else from Docker Hub. On an agent, `GETAPP_REGISTRY_IMAGE`
+  replaces it. When that image cannot be pulled, the scripts try Docker Hub's `registry` with the same tag, then
+  `registry-image.tar`: get-out saves the registry image there once, so a disconnected target-side agent can start
+  the registry without pulling.
+
+| Setting | Where | Default |
+|---|---|---|
+| `TRANSFER_LOCAL_REGISTRY_TAG` | upload service env | `2` (the tag of the registry image in `registry-compose.yaml`) |
+| `DOCKER_REGISTRY_URL` | upload service env | empty: Docker Hub (`registry:<tag>`); else `<first URL host/path>/registry:<tag>` |
+| `--registry-dir` / `-RegistryDir`, or `GETAPP_REGISTRY_DIR` | script | `registry` next to `comps` (`{data_dir}/data/registry`) |
+| `--registry-port` / `-RegistryPort`, or `GETAPP_REGISTRY_PORT` | script | `7000` |
+| `--registry-compose` / `-RegistryCompose` | script | `registry-compose.yaml` next to the script |
+| `GETAPP_REGISTRY_IMAGE` | agent env | the image in `registry-compose.yaml` |
+| `GETAPP_IMAGE_ARCH` | agent env | the agent's CPU |
+
+`registry-compose.yaml` is the same in every snapshot made with the same image, so every snapshot release, of any
+snapshot project, reuses one object in the bucket.
+
+:::note
+**docker is required on both agents** (on Windows, Docker Desktop with linux containers), and skopeo is
+recommended. When the data directory is on a removable drive, docker must be allowed to mount it.
+:::
 
 ## The `transfer` config group
 
@@ -206,12 +282,13 @@ no login.
 - `get-out` reads it from the agent's GetConfig group `transfer` (the agent gives the file's path,
   `GET /api/v2/config/group/transfer/path`), or from `--config FILE` / `-Config FILE`. An agent without the group
   logs in to nothing.
-- A failed login is reported (`[--] docker login <registry> failed`) and never stops `get-out`. The pulls from
-  that registry fail instead, and a listed image that is not in docker afterwards is reported as missing.
+- A failed login is reported (`[--] docker login <registry> failed`) and never stops `get-out`. The copies from
+  that registry fail instead, and a listed image that is not in docker either is reported as missing.
 - Passwords are never printed. Mark the key **sensitive**: it is then masked in the UI and not carried to the
   target, which does not need it.
-- The release images themselves are pulled by the agent, with its own registry settings. `sourceRegistries`
-  covers only the images of `images-list.txt`.
+- The installation images of the releases are pulled by the agent, with its own registry settings; skopeo
+  copies them with the same logins (it reads docker's credentials). `sourceRegistries` matters mostly for the
+  images of `images-list.txt`, which the agent never pulls.
 
 ## Extra images: `images-list.txt`
 
@@ -226,20 +303,54 @@ busybox:1.36
 ```
 
 The scripts read `<project>/<version>/images-list.txt` of every release in `resources.yaml` that the agent
-downloaded, and merge the lists. A release without one is fine. get-out pulls each listed image (if the pull
-fails, the copy already in docker is used) and saves it into `docker-images.tar`; get-in retags and pushes it
-like the release images. An image listed several times, or also a release image, is handled once.
+downloaded, and merge the lists. A release without one is fine. get-out copies each listed image into the local
+registry (with docker, it pulls it first; if the pull fails, the copy already in docker is used); get-in copies it
+to the target like the release images. An image listed several times, or also a release image, is handled once.
 `--images-list NAME` / `-ImagesList NAME` looks for another file name.
+
+### The snapshot's own `images-list.txt`: images that are not installation files
+
+A release image marked **`isInstallationFile: false`** is exported like any other artifact: it is in the release's
+`images` in `resources.yaml`, with `isInstallationFile: false`. The agent does not pull it with the release,
+though, so without help it would not travel.
+
+When the snapshot is created, the server therefore writes an **`images-list.txt` of the snapshot itself**, next to
+`resources.yaml`. It lists every image of the snapshot's releases (as they are in `resources.yaml`) that has
+`isInstallationFile: false`, each once, sorted. The file is only there when there is at least one.
+
+```yaml
+# resources.yaml
+key: Release/46.app@1.0.0
+data:
+  images:
+    - imageUrl: harbor.src:5000/team/app:1.0
+      isInstallationFile: true        # pulled by the agent with the release
+    - imageUrl: nginx:1.27
+      isInstallationFile: false       # not pulled by the agent: listed in the snapshot's images-list.txt
+```
+
+```text
+# images-list.txt of the snapshot
+# docker images of the snapshot releases that are not installation files (get-out / get-in copy them too)
+nginx:1.27
+```
+
+get-out and get-in read this list like a release's list, always under the name `images-list.txt` (even with
+`--images-list`). Its images are copied whether or not the agent downloaded their release. get-out pulls them from
+their registries, so the origin registries they come from may need [`sourceRegistries`](#origin-registries-sourceregistries).
 
 The list is read only for releases in `resources.yaml`: in a partial snapshot, a server component that is not
 one of the snapshot's resources is not searched.
 
 ## Requirements on the agent
 
-- **Linux:** `bash`, `curl`, `openssl`, `awk`, plus `docker` for images.
-- **Windows:** Windows PowerShell 5.1 or PowerShell 7, plus `docker` for images.
-- get-out needs docker whenever the snapshot holds images, and the agent's REST API whenever it holds device
-  config files.
+- **Linux:** `bash`, `curl`, `openssl`, `awk`, plus `docker` (with compose, optional) for images, and `skopeo`
+  (recommended).
+- **Windows:** Windows PowerShell 5.1 or PowerShell 7, plus Docker Desktop with linux containers for images, and
+  `skopeo` (recommended).
+- get-out and get-in need docker whenever the snapshot holds images: it runs the [local registry](#the-local-registry-registry2).
+  get-out needs the agent's REST API whenever the snapshot holds device config files.
+- Port `7000` free on `127.0.0.1` (or `--registry-port`).
 - The agent that installs the server (`GetIn`): **kubectl and helm**, for the Nexus step.
 - An agent that supports `OnRuleUnmet: Skip`: the snapshot's tasks for the other OS are skipped through it.
 - On Windows, keep the agent's data path free of spaces: the agent splits a script's arguments on whitespace.
@@ -248,7 +359,7 @@ one of the snapshot's resources is not searched.
 
 ```bash
 cd {data_dir}/data/comps/<snapshot project>/<version>
-./get-out.sh                                     # config files + docker images -> docker-images.tar
+./get-out.sh                                     # config files + docker images -> the local registry
 ./get-in.sh --config transfer.yaml --dry-run     # what would happen
 ./get-in.sh --config transfer.yaml               # files, images, import
 ```
@@ -262,8 +373,8 @@ cd {data_dir}/data/comps/<snapshot project>/<version>
 | Exit code | get-out | get-in |
 |---|---|---|
 | `0` | Done | Imported |
-| `1` | A config file or an image is missing (or docker is) | A file upload or a resource failed |
-| `2` | Usage or docker error | Usage, configuration or connection error |
+| `1` | A config file or an image is missing (or docker is, or the registry does not start) | A file upload or a resource failed |
+| `2` | Usage error | Usage, configuration or connection error |
 
 The scripts can be replaced per server: see [Replace a snapshot script](./server-snapshot#replace-a-snapshot-script).
 
@@ -290,8 +401,9 @@ sudo ./1-install-get-out-agent.sh --drive /media/usb --installer getapp_1.6.7_am
 2. Copies the installer to `<drive>/getapp-installers/` and the 2-install-get-in-agent scripts to the drive.
 3. Waits for a snapshot release: follows one being downloaded, or starts the download of one pushed to the
    agent. Shows the download percentage, dependencies included.
-4. Runs `GetOut` (`GetOut-<os>` for a snapshot created with `targetOs`): config files and `docker-images.tar`.
-5. Prints a **summary**: the snapshot's resources, every downloaded release, and the `transfer` settings get-in
+4. Runs `GetOut` (`GetOut-<os>` for a snapshot created with `targetOs`): config files, and the images into the
+   local registry on the drive (`<drive>/GetAppData/data/registry`).
+5. Prints a **summary**: the snapshot's resources, the size of the local registry, every downloaded release, and the `transfer` settings get-in
    will run with (secrets masked; empty keys are named, to be set on the target).
 
 ### Target network: 2-install-get-in-agent
