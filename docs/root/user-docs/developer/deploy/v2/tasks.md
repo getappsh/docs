@@ -79,10 +79,10 @@ Task types and what they do live on [Action](./deploy-v2-action). Deploy methods
 
 | Group | Values | Used by |
 |---|---|---|
-| **Install** | `MSI`, `RPM`, `DEB`, `Script`, `API` | `Execute` |
-| **Uninstall / removal** | `MSI_Uninstall`, `RPM_Uninstall`, `DEB_Uninstall`, `Script`, `API` | `Execute`, `Revert` |
-| **Verify** | `API` (2xx = pass), `Script` (exit 0 = pass), `SSE` (wait for a matching frame) | `Verification` |
-| **Reserved** | `DockerCompose`, `Helm`, `Command` | — |
+| **Install** | `MSI`, `RPM`, `DEB`, `Script`, `Command`, `API` | `Execute` |
+| **Uninstall / removal** | `MSI_Uninstall`, `RPM_Uninstall`, `DEB_Uninstall`, `Script`, `Command`, `API` | `Execute`, `Revert` |
+| **Verify** | `API` (2xx = pass), `Script` / `Command` (exit 0 = pass), `SSE` (wait for a matching frame) | `Verification` |
+| **Reserved** | `DockerCompose`, `Helm` | — |
 
 A **dependency** task looks different — it has `Type: Deploy/v2`, an `Action` to run, and an
 optional `ReleaseId` (omitted = this release), carrying no `ExeFile`/`DeployType` (see
@@ -93,14 +93,38 @@ a required `Rule` (plus optional `Scope` and `CompletionPolicy`) — it runs tha
 managed fleet, carrying no `ExeFile`/`DeployType` (see
 [Fleet deploy](./deploy-v2-orchestrator#fleet-deploy-across-managed-devices)).
 
-:::note "Command" is reserved, not runnable today
-`Command` is a planned deploy method — a raw command line, alongside `API`, without a
-delivered script file. It isn't runnable yet: a raw command line today is what `Script`
-already covers. On the dashboard's release-authoring side there's also a *separate*,
-not-yet-live concept with the same name (`command`, alongside `import`/`api`) reserved as a
-future way to source a component beyond uploading a file — see
-[Attach an Artifact](../../release/attach-artifact). The two aren't wired together yet.
-:::
+### Command — a shell command line, no file
+
+`DeployType: Command` is `Script` without a file: the task carries the command line itself, written
+`Command:` (it is the same field as `Target`), and it may contain `{placeholders}`. It runs through the
+OS default shell (`cmd` on Windows, `sh` on Linux/macOS), or the shell named by `Shell`:
+
+| OS | Supported `Shell` values |
+|---|---|
+| Windows | `cmd` (default), `powershell`, `pwsh` |
+| Linux / macOS | `sh` (default), `bash`, `pwsh` |
+
+An unsupported shell fails validation. Exit code `0` passes, anything else fails; the exit code and
+output are captured like any other task, and `GraceTimeSec` / `RetryCount` apply. Placeholders are
+substituted as plain text — quote values that may contain spaces or shell syntax. The deploy log and status
+show the command template, not the resolved line, so a `{Config…}` secret is not printed.
+
+```yaml
+- Type: Execute/v2
+  Name: up
+  DeployType: Command
+  Command: "docker compose -f /opt/app/compose.yml up -d"
+- Type: Verification/v2
+  Name: healthy
+  DeployType: Command
+  Shell: powershell
+  Command: "if ((Get-Service app).Status -eq 'Running') { exit 0 } else { exit 3 }"
+  GraceTimeSec: 60
+```
+
+On the dashboard's release-authoring side there's also a *separate*, not-yet-live concept with the same
+name (`command`, alongside `import`/`api`) reserved as a future way to source a component beyond uploading
+a file — see [Attach an Artifact](../../release/attach-artifact). The two aren't wired together.
 
 ### What to enter, per method
 
@@ -108,6 +132,7 @@ future way to source a component beyond uploading a file — see
 |---|---|---|
 | `MSI` / `RPM` / `DEB` | `ExeFile` — the delivered installer package | `Arguments` |
 | `Script` (install) | `ExeFile` — the delivered script | `Arguments` |
+| `Command` (install/verify/revert) | `Command` — the command line | `Shell` |
 | `API` (install/verify) | `Target` — the endpoint URL | `Method`, `Header`, `Body`, `Params` |
 | `SSE` (verify) | `Target` — the event-stream endpoint, `Message` — the frame to match | `GraceTimeSec` |
 | `*_Uninstall` | `ExeFile` **or** `Target` — the package/product-code handle | `Force`, `Arguments` |
@@ -122,7 +147,8 @@ future way to source a component beyond uploading a file — see
 | `Name` | all | An optional label for the task, shown in the deploy log and status lines instead of its file/target. A named task's result is stored in the action's [run state](./deploy-v2-how-it-works#run-state) and readable as `{Task.<name>…}`. Unique within an action (case-insensitive). |
 | `DeployType` | Execute, Verification, Revert | The method that runs the task (table above). Must be compatible with `Type`. |
 | `ExeFile` | Execute, Revert (file/uninstall methods) | The delivered artifact to run — an installer, a script, or an uninstaller/package. |
-| `Target` | Execute/Verification/Revert (API/SSE/uninstall) | A non-file handle: an endpoint URL (API/SSE) or a removal handle — product code / package name (uninstall). May contain `{placeholders}`. |
+| `Target` | Execute/Verification/Revert (API/SSE/uninstall/Command) | A non-file handle: an endpoint URL (API/SSE), a removal handle — product code / package name (uninstall), or the command line (Command, written `Command`). May contain `{placeholders}`. |
+| `Shell` | Command | The shell that runs the command line; must be supported by the OS (see [Command](#command--a-shell-command-line-no-file)). Omitted = the OS default. |
 | `ReleaseId` | Deploy, FleetDeploy | The release whose action a `Deploy/v2` runs on this device or a `FleetDeploy/v2` runs across the fleet. Optional — omitted (or equal to the manifest's own) means **this release**. The all-caps `ReleaseID` spelling is also accepted. May be a `{placeholder}` reading only values fixed at start — `{Param…}` / `{Const…}` on `Deploy/v2`, `{Param…}` on `FleetDeploy/v2` (e.g. `{Param.preRelease|Const.preRelease}`, or one part of a literal id such as `7.App@{Param.version|1.0.0}`). It resolves **before the action's first task**, so the target is validated like a literal one, and must name a registered dependency or a release of the same project. An empty result fails the action unless the task has a `Rule`, which then decides at run time. |
 | `Action` | Deploy, FleetDeploy | The [lifecycle action](./deploy-v2-lifecycle-actions) of the target release to run (e.g. `install`, `restart`, `uninstall`). Omitted means `install` — deprecated, always set it. |
 | `Tasks` | all | A nested list of child tasks this task binds and awaits (see [Orchestrator](./deploy-v2-orchestrator)). |
@@ -180,12 +206,13 @@ flowchart LR
 ### Per-task input rules
 
 - **`Execute`** — needs the input for its `DeployType`: a delivered `ExeFile` for
-  `MSI`/`RPM`/`DEB`/`Script`; a `Target` (endpoint URL) for `API`; a removal handle —
+  `MSI`/`RPM`/`DEB`/`Script`; a `Target` (endpoint URL) for `API`; a `Command` (and optional
+  supported `Shell`) for `Command`; a removal handle —
   `ExeFile` or `Target` — for `*_Uninstall`
-- **`Verification`** — needs a verify `DeployType` (`API`/`Script`/`SSE`); an `SSE`
+- **`Verification`** — needs a verify `DeployType` (`API`/`Script`/`SSE`/`Command`); an `SSE`
   verification additionally requires a `Message` object; an `API` call's `Method`, if given,
   must be a valid HTTP verb
-- **`Revert`** — needs a removal `DeployType` (`*_Uninstall`/`Script`/`API`) and its handle
+- **`Revert`** — needs a removal `DeployType` (`*_Uninstall`/`Script`/`Command`/`API`) and its handle
 - **`Deploy`** — a self-targeted `Action` (no `ReleaseId`, or the manifest's own) must exist in
   this manifest; another release's action is checked when the tree is walked
 - **`FleetDeploy`** — needs a `Rule` that selects the target fleet; a self-targeted `Action` must
