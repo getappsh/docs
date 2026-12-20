@@ -199,6 +199,10 @@ flowchart LR
    and each device contributes a progress number split evenly between its delivery and deploy
    phases.
 
+The remote `DeployStart` carries only the params the run marked **`nested`** — the same params a
+local nested action inherits — and they stay nested on the child; other params stay with the action
+they were passed to. A placeholder `ReleaseId` resolves before anything is driven.
+
 A child agent is **unaware** it is driven by a peer — it receives the same commands and reports
 the same status as if talking to the server. Each child's progress and full deploy status fold
 back into *this* deploy's status tree **live** — see

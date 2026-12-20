@@ -36,7 +36,7 @@ pull in a dependency, or group several child tasks. A task carries its own:
 - `Type` (what kind of task) and `DeployType` (the method that runs it) — see [Action](./deploy-v2-action)
 - its input — an `ExeFile` (a delivered artifact) or a `Target` (an endpoint URL or removal
   handle)
-- optional `Rule` (whether this device qualifies)
+- optional `Rule` (whether this device qualifies) and `OnRuleUnmet` (fail or skip when it doesn't)
 - optional `Arguments` (with runtime placeholders)
 - optional `LaunchTimeoutSec` / `ExecutionTimeoutMin`
 - optionally its own nested `Tasks` — children it runs and waits for — see
@@ -58,7 +58,7 @@ stateDiagram-v2
     Pending --> Running: engine picks it up
     Running --> Done: success
     Running --> Failed: error / timeout / rule fail
-    Pending --> Skipped: revert not needed
+    Pending --> Skipped: revert not needed / rule not met (OnRuleUnmet: Skip)
     Pending --> Cancelled: deploy cancelled
     Done --> [*]
     Failed --> [*]
@@ -70,9 +70,9 @@ stateDiagram-v2
 | `Pending` | Not started yet. |
 | `Running` | Currently executing. |
 | `Done` | Completed successfully. |
-| `Failed` | Errored, timed out, or its rule was not satisfied. Fails the whole deploy. |
+| `Failed` | Errored, timed out, or its rule was not satisfied (default `OnRuleUnmet: Fail`). Fails the whole deploy. |
 | `Cancelled` | Skipped because the deploy was cancelled before it started. |
-| `Skipped` | A **terminal, successful** state: a `Revert` task whose cleanup was not needed (its target succeeded and verified). It counts as complete for progress and status. |
+| `Skipped` | A **terminal, successful** state: a `Revert` task whose cleanup was not needed (its target succeeded and verified), or a task whose `Rule` was not met with `OnRuleUnmet: Skip` — plus all its children. It counts as complete for progress and status. |
 
 :::note Fleet rollouts add per-device outcomes
 A [`FleetDeploy`](./deploy-v2-orchestrator#which-devices-are-acted-on) task also classifies each
@@ -81,11 +81,12 @@ status above.
 :::
 
 :::warning Installs are all-or-nothing
-An install step never silently "skips ahead". A rule mismatch, error, or timeout **fails** the
-task and the deploy — it does not move on. If a step should only apply to some devices,
-express that with a `Rule`: on non-matching devices the deploy fails loudly rather than
-half-installing. The only task that ends `Skipped` is a **`Revert`** whose cleanup was not
-required.
+An install step never silently "skips ahead". By default a rule mismatch, error, or timeout
+**fails** the task and the deploy — it does not move on. If a step should only apply to some
+devices, express that with a `Rule`: on non-matching devices the deploy fails loudly rather than
+half-installing. To skip a step that simply doesn't apply (e.g. "node is already installed"),
+opt in explicitly with `OnRuleUnmet: Skip` — the skip is logged and shown with its reason. See
+[Skipping a task by rule](./deploy-v2-tasks#skipping-a-task-by-rule).
 :::
 
 ## What happens for one Execute task
@@ -93,7 +94,8 @@ required.
 ```mermaid
 flowchart TD
     A[Task Running] --> B[Evaluate device Rule]
-    B -- fails --> Z[Fail task + deploy]
+    B -- not met, OnRuleUnmet: Skip --> S[Skip task + children,<br/>deploy continues]
+    B -- not met / evaluation error --> Z[Fail task + deploy]
     B -- passes --> C[Resolve Arguments placeholders]
     C -- error --> Z
     C --> D[Pick deployer for DeployType]
@@ -118,14 +120,49 @@ The input a task resolves depends on its `DeployType`: a file installer
 either phase times out, or the process exits non-zero / the API returns non-2xx, the task
 fails and the deploy stops.
 
+What each handler captures as the task's result (`code`, `output`):
+
+| Handler | `code` | `output` |
+|---|---|---|
+| `Script`, `RPM`, `DEB` and their uninstallers | exit code | trimmed stdout |
+| `MSI`, `MSI_Uninstall` | exit code (e.g. `0`, `3010`, `1605`) | — |
+| `API` | HTTP status | response body (headers are not captured) |
+| `SSE` | — | the matched frame (compact JSON) |
+| `Deploy`, `FleetDeploy`, `Group` | — | — (status and error only) |
+
+Under a retry policy the result of the attempt that is kept (the passing one, or the last one of a
+failed task) is the task's result. Text over **64 KiB** is truncated, with a warning in the deploy log,
+and the task's result is marked `truncated: true` (readable as `{Task.<name>.truncated}`). A cut JSON
+output is no longer valid JSON, so it is kept as text.
+
+## Run state
+
+Each action of a release keeps a small persistent **run state** on its status row, so values that
+are only known at run time flow between tasks, runs, and actions:
+
+| Slot | Holds |
+|---|---|
+| `current` | The run in progress — or the latest run, until the action starts again: `startedAt`, `finishedAt`, `param`, `caller`, `recorded`, and `task` (results of its named tasks with `KeepOutput: true`). |
+| `previous` | The run before `current`, same shape. |
+| `pending` | A start waiting to run (reserved — nothing writes it yet). |
+| `const` | On the `install` row only: release-lifetime values any action of the release can read (reserved — nothing writes it yet); removed with the release on uninstall. |
+
+- **A fresh start** (a repeatable action, or a once action with nothing to resume) moves `current`
+  into `previous` and opens an empty `current`; `pending` and `const` are kept.
+- **A resume** keeps `current`, so the tasks that already finished keep their stored results.
+- **The run's end** (done or failed) only stamps `finishedAt`; nothing moves until the next start.
+  A paused, cancelled, or crashed run also stays in `current` until the next fresh start.
+
+Tasks and rules read the state through the [run-state sources](./deploy-v2-tasks#run-state-sources).
+
 ## Crash recovery & resume
 
 Every task's status and timestamps are persisted to the agent database, **per action**, as they
 change. If the agent restarts mid-deploy and the same action is requested again, the engine
 reloads saved state, **skips tasks already `Done`**, and resumes from the first unfinished task.
-Task *definitions* always come fresh from the manifest — only *progress* is restored. A
-[repeatable](./deploy-v2-lifecycle-actions#once-vs-repeatable) action is the exception: it starts
-fresh on every run (except when resuming after a planned reboot).
+Task *definitions* always come fresh from the manifest — only *progress* (and the [run state](#run-state))
+is restored. A [repeatable](./deploy-v2-lifecycle-actions#once-vs-repeatable) action is the exception: it
+starts fresh on every run (except when resuming after a planned reboot).
 
 ## Cancellation
 
@@ -149,7 +186,7 @@ Understanding the rationale helps you predict behavior in new situations:
 | Design choice | Why |
 |---|---|
 | **Manifest-as-data** (recipe ships with the release) | One agent installs anything; releases evolve without agent releases. |
-| **Installs are all-or-nothing** | Deterministic, safe outcome — a mismatched device fails loudly instead of half-installing; the only planned skip is a revert that was not needed. |
+| **Installs are all-or-nothing** | Deterministic, safe outcome — a mismatched device fails loudly instead of half-installing; the only planned skips are a revert that was not needed and a step whose rule opts in with `OnRuleUnmet: Skip`. |
 | **Strictly ordered, parent-awaits-child** | Predictable, resumable, easy to reason about; a group finishes only when its children do. |
 | **Per-task state persisted** | Enables resume after a mid-install restart (critical for self-update). |
 | **Dependencies are themselves full V2 manifests** | Recursion reuses one engine — "a plan is a manifest of manifests". |
