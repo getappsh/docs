@@ -48,7 +48,7 @@ Operators depend on the field's type:
 | Any field | Existence — is set / is not set |
 
 Version operators compare semantic versions (`2.10.0` is newer than `2.9.0`). On a text field
-such as **Agent Version** the value is a version, e.g. `Agent Version` **<** `1.7.0`; a device
+such as **Agent Version** the value is a version, e.g. `Agent Version` **&lt;** `1.7.0`; a device
 that doesn't report that field never matches.
 
 ### Installed Version
