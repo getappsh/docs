@@ -55,6 +55,10 @@ Actions:
 | *key* | ✅ | The action name. Known names — `install`, `uninstall`, `configuration`, `restart`, `up`, `down`, `revert` — are matched case-insensitively (`Install` is `install`). Any other name is a **custom** action and keeps its spelling. Two keys naming the same action are rejected. |
 | `Tasks` | ✅ | The action's ordered task tree — exactly the same task syntax as everywhere else ([Tasks](./deploy-v2-tasks)). |
 | `Repeatable` | ❌ | Overrides the action's [run mode](#once-vs-repeatable). |
+| `Delay` | ❌ | Wait before every start of the action (`5m`, `30s`, or minutes). See [Triggers](./deploy-v2-triggers#action-fields). |
+| `Rule` | ❌ | Action-level gate checked before the action's tasks run, whatever started it. |
+| `OnRuleUnmet` | ❌ | `Fail` (default) or `Skip` — what an unmet action `Rule` does: fail the run, or skip every task (the run ends `Done`). |
+| `Triggers` | ❌ | When the agent starts the action by itself. See [Triggers](./deploy-v2-triggers). |
 | `Description` | ❌ | Free text for authors and UIs. |
 
 `install` is **not** required. It is only the action a normal deploy runs (auto-deploy after
@@ -135,10 +139,15 @@ state. The same rule applies to the view of child devices on their orchestrator.
 
 | Request | What it does |
 |---|---|
-| `POST /api/v2/deploy/action/{catalog_id}/{action}` | Start the action, with an optional JSON body `{ "params": { … } }` (no body ≡ no params). Returns the action's status. |
-| `GET /api/v2/deploy/action/{catalog_id}/{action}` | That action's status (`404` until it has run once). |
-| `POST /api/v2/deploy/action/{catalog_id}/{action}/pause` | Pause the running action (`404` when it isn't running). A later start resumes it. |
-| `GET /api/v2/deploy/{catalog_id}/actions` | The release's actions, each with its `repeatable` flag. |
+| `POST /api/v2/actions/{catalog_id}/{action}` | Start the action, with an optional JSON body `{ "params": { … } }` (no body ≡ no params). Returns the action's status, or `202` with the start time when it is [delayed](#delayed-starts). |
+| `GET /api/v2/actions/{catalog_id}/{action}` | That action's status (`404` until it has run once). |
+| `POST /api/v2/actions/{catalog_id}/{action}/pause` | Pause the running action (`404` when it isn't running). A later start resumes it. |
+| `GET /api/v2/actions/{catalog_id}` | The release's actions, each with its `repeatable` flag and `triggers`. |
+| `GET /api/v2/actions/overall`, `GET /api/v2/actions/schedule` | Counts of this device's actions, and the [schedule](./deploy-v2-triggers#actions-api) of triggered actions. |
+
+The same operations under `/api/v2/deploy/action/{catalog_id}/{action}` (start, status, `/pause`) and
+`GET /api/v2/deploy/{catalog_id}/actions` still work and are deprecated. Their starts keep the older
+contract (`200` with the status) and are never delayed.
 
 **Params.** A start may carry `key → value` text params, plus an optional `nested` list naming the
 keys that also reach every action this start calls (local `Deploy/v2` and `FleetDeploy/v2` children
@@ -152,17 +161,29 @@ alike; they stay nested all the way down). By default nothing is nested.
 - **A param named like a property of the action's YAML** (first letter's case ignored — `repeatable`
   for `Repeatable`) **overrides that property** for this run; e.g. `"repeatable": "true"` re-runs a once
   action that is already `Done`. The value is read as YAML (`true` → a boolean); a value that doesn't
-  fit is ignored with a warning. `Tasks` is never overridden. Task fields are made overridable by writing
+  fit is ignored with a warning. `Tasks`, `Rule` and `Triggers` are never overridden; `Delay` and
+  `OnRuleUnmet` are, like `Repeatable`. Task fields are made overridable by writing
   them as placeholders, e.g. `ExecutionTimeoutMin: "{Param.timeout|15}"`.
 - **`forceResume: "true"`** is a plain param the engine reads: it forces a resume past persisted
   task-state drift (an edited `install.yaml`).
 - An entry in `nested` with no value in `params` is ignored with a warning.
 
 ```bash
-curl -X POST http://localhost:2220/api/v2/deploy/action/ID.App@2.0.0/revert \
+curl -X POST http://localhost:2220/api/v2/actions/ID.App@2.0.0/revert \
   -H 'Content-Type: application/json' \
   -d '{ "params": { "preRelease": "ID.App@1.2.0" } }'
 ```
+
+#### Delayed starts
+
+A `delay` param (`"5m"`, `"30s"`, or minutes; literal text only), else the action's `Delay`, makes the
+start wait: the answer is `202` with `{ "catalogId", "action", "runAt" }`, and the start is stored in the
+action's run state, so it survives an agent restart and runs with the params it was given. A later delayed
+start of the same action replaces the waiting one. Any action can be delayed, `install` included. The
+action's `Delay` also holds back auto-deploy on pull and CDN / orchestrator commands; nested starts and
+the older `/api/v2/deploy/…` start routes are never delayed.
+The waiting start is stored as `api` (the run sees `{Trigger.id}` = `api`, `{Trigger.kind}` = `at`) and
+waits while `deploy.triggers_enabled` is `false`; see [Triggers](./deploy-v2-triggers#waiting-starts).
 
 An overridden property is logged at `info`, and the run keeps its params (and `nested` keys) in its
 [run state](./deploy-v2-how-it-works#run-state), so it is visible why the run behaved differently.
@@ -184,7 +205,8 @@ Responses to know:
 - **`409 Conflict`** — that action is already running for the release. Only **one run per
   release + action** at a time; *different* actions of the same release can run side by side
   (for example a `configuration` while a `restart` is still going).
-- **`400 Bad Request`** — the delivered manifest doesn't declare that action.
+- **`400 Bad Request`** — the delivered manifest doesn't declare that action, the body isn't valid JSON
+  of the shape above, or a `delay` param isn't a duration. An empty body means no params.
 
 These checks run **before** the action's status is reset to `Start`, so a rejected start never
 leaves a stale `Start` behind. A `409` leaves the running action's status untouched; any other
@@ -193,8 +215,8 @@ marks that action `Error`.
 
 The older install-only endpoints — `POST /api/v2/deploy/start/{catalog_id}`,
 `GET /api/v2/deploy/{catalog_id}` and `POST /api/v2/deploy/pause/{catalog_id}` — still work and act
-on the `install` action; the start accepts the same optional `{ "params": …, "nested": … }` body. They
-are deprecated in favor of the action endpoints above.
+on the `install` action; the start accepts the same optional `{ "params": …, "nested": … }` body and is
+never delayed. They are deprecated in favor of the action endpoints above.
 
 ### Listing actions without a delivery
 
@@ -202,7 +224,7 @@ are deprecated in favor of the action endpoints above.
 
 | Metadata key | Effect |
 |---|---|
-| `supportedActions` | `["install", "restart", …]` — the action names. Lets a UI list actions before the release is delivered. |
+| `supportedActions` | `["install", "restart", …]` — the action names. Lets a UI list actions before the release is delivered. An empty list counts as absent: the names come from the delivered manifest. |
 | `repeatableActions` | `["restart", …]` — exactly the actions shown as repeatable (an empty list means none). Without it, the manifest's setting (or the action's default) is used. |
 
 The list is for display only — running an action always follows the delivered manifest.

@@ -46,6 +46,12 @@ and group values resolve.
 `{DeviceConfig.*}` is different: it reads the agent's **own** runtime settings (`config.yaml`),
 dotted by zone — e.g. `{DeviceConfig.device.meta_data.name}`.
 
+## Trigger
+
+`{Trigger.*}` (rule path `$.trigger`) is what started the run: `id`, `kind`, `event`, `firedAt` and the
+event `payload` — e.g. `{Trigger.payload.url|none}` after a `server.primary` event. A nested start has
+none, so read it with a fallback. The values are listed in [Triggers](./deploy-v2-triggers#what-the-run-sees).
+
 ## See also
 
 - [Tasks](./deploy-v2-tasks#placeholders--dynamic-values-at-runtime)

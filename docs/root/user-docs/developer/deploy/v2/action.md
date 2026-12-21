@@ -32,6 +32,12 @@ from another task with `Type: Deploy/v2` (or `FleetDeploy/v2`) and, for example,
 `Up/v2`, `Down/v2` and `Restart/v2` are not valid task types — using one as `Type` fails manifest parsing.
 :::
 
+:::tip Action-level `Rule`, `Delay` and `Triggers`
+A task's `Rule` gates that task. An action can carry its own `Rule` / `OnRuleUnmet` (gating the whole
+run, whatever started it), a default `Delay`, and `Triggers` that make the agent start it by itself —
+see [Triggers](./deploy-v2-triggers).
+:::
+
 ## Verifying a step
 
 A `Verification/v2` task checks that a step actually worked, and **gates** the group it sits
