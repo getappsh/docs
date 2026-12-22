@@ -8,6 +8,76 @@ Release notes for GetApp Server, Agent, and Agent UI.
 
 ---
 
+## v1.7
+
+### Platform Version
+- New Platform Version project type
+- Link a platform version to a mandatory platform
+- Platform-based, rule-driven offering
+- Mandatory push for regular projects
+
+### Server-to-Server Transfer
+- Import, export, and snapshot between servers
+- Automatic dependency handling
+- Conflict strategies (oldest-wins, source-wins, target-wins, fail)
+- Offline snapshots with get-in / get-out scripts
+
+### Projects & Types
+- Dynamic project types
+- Associate a platform type with a device type
+- Project display name separate from the project ID
+- Fix platform releases: editable in the platform type, not the device type
+
+### Actions & Deployment Orchestrator
+- Delayed and scheduled action triggers
+- New V2 Actions API
+- Command action type
+- Skip a task when its rule is not met
+- Per-run parameters and task output
+- Resume an install after reboot
+
+### Rule Engine
+- Rules based on installed version by project name
+
+### Releases
+- Install manifest validation
+- Release wizard respects user permissions
+
+### Security
+- Signing status and retry per artifact
+- Failed signature blocks the release
+- SBOM report view and download
+
+### Monitoring
+- Live agent logs in the dashboard
+- Halted download and install states
+- Fix device status ordering and cancel/resume
+
+### Agent UI
+- New unified launcher as the default mode
+- New Application page
+- Left and right side information panels
+- Server-driven UI configuration
+- New profile panel
+- Retry any failed action
+- Fix component disappearing after uninstall
+- Fix downloaded apps shown as installed
+
+### Agent
+- Custom data folder in the Windows installer
+- Custom `.env` file path
+- Fix pause and cancel during delivery preparation
+
+### Dashboard
+- "Install on platform" button in the platforms table
+- Launcher widget and sticky-note titles
+- Fix platform names shown as device types
+- Fix "Online" count
+- Store fixes
+- Fix config map owner unable to delete a config map
+
+---
+
 ## v1.6.5
 
 ### Delivery
